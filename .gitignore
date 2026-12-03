@@ -1,0 +1,13 @@
+.env
+runs/
+workspace/
+eval_workspaces/
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+
+*.zip
+*.exe
+agentlab.egg-info/
+_strays/

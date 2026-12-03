@@ -1,0 +1,176 @@
+# AgentLab configuration. Every agent and team is defined here; no code changes needed.
+
+[defaults]
+provider = "gemini"          # anthropic | openai | gemini | ollama | mock  (.env AGENTLAB_PROVIDER overrides)
+model = "gemini-3.5-flash-lite"      # cheapest capable default                    (.env AGENTLAB_MODEL overrides)
+tier = 1                        # 0 read-only, 1 ask before write/execute/external, 2 auto-write, 3 autonomous
+max_steps = 15
+max_tool_calls = 30
+max_cost_usd = 0.25             # per run
+max_seconds = 300
+max_tokens = 2048               # max reply length per model call (caps worst-case cost)
+workspace = "workspace"
+
+# ---------------------------------------------------------------------------
+# Cost guard: applies to every model call, across all agents and runs.
+# ---------------------------------------------------------------------------
+[cost]
+daily_cap_usd = 1.00            # hard stop for the day
+monthly_cap_usd = 10.00         # hard stop for the month
+confirm_call_usd = 0.05         # ask before any single call that could cost more than this (worst case)
+large_input_tokens = 50000      # ask before sending a prompt this large
+large_output_tokens = 8000      # warn when a reply is this large
+alert_every_usd = 0.05          # announce the running total each time a run spends this much more
+expensive_models = ["claude-opus-5-5", "claude-fable-5-2"]   # blocked unless --allow-expensive
+block_unpriced_models = true    # refuse models missing from pricing.py
+desktop_notifications = false   # true = also pop up OS notifications for warnings
+
+# ---------------------------------------------------------------------------
+# Retry: providers get overloaded (503) and free tiers rate-limit you (429).
+# Transient failures are retried with a growing wait; real errors fail at once.
+# ---------------------------------------------------------------------------
+[retry]
+max_attempts = 4                # 1 = no retries
+base_delay_seconds = 2          # 2s, then 4s, 8s, ... plus a little randomness
+max_delay_seconds = 60
+
+# ---------------------------------------------------------------------------
+# Extra model prices (USD per million tokens: [input, output]).
+# Free-tier models go here at [0.0, 0.0] so the cost guard lets them run.
+# If you ever turn on paid billing for one of them, put its real price here.
+# ---------------------------------------------------------------------------
+[prices]
+"gemini-3.6-flash" = [0.0, 0.0]         # Gemini free tier
+"gemini-3.5-flash-lite" = [0.0, 0.0]    # Gemini free tier (your current default)
+"gemini-2.5-flash-lite" = [0.0, 0.0]    # Gemini free tier backup
+"gemini-2.5-flash" = [0.0, 0.0]         # Gemini free tier backup
+
+# ---------------------------------------------------------------------------
+# Your machine: Acer Predator, RTX 2060 (6 GB VRAM), 16 GB RAM, Windows 10.
+# Local models run free on the GPU through Ollama; these settings keep them inside 6 GB.
+# ---------------------------------------------------------------------------
+[machine]
+local_model = "qwen3:4b"        # ~3.5 GB: tool calling, fits the RTX 2060 with room for an 8K context
+num_ctx = 8192                  # context window for local models; 16384 needs ~1 GB more VRAM
+keep_alive = "5m"               # unload the model 5 minutes after the last call, freeing GPU and RAM
+think = false                   # Qwen3 thinking mode off: faster and fewer tokens on a laptop GPU
+min_free_ram_gb = 4             # warn before loading a local model with less free RAM than this
+local_max_seconds = 900         # local runs are slower; per-run time limit for them
+max_parallel = 2                # cloud workers running at once in a team (local teams always run 1)
+
+# ---------------------------------------------------------------------------
+# MCP servers (stage 3). Their tools are registered as <server>_<tool>, e.g. notes_add_note.
+# YOU set each tool's risk; anything not listed gets default_risk.
+# ---------------------------------------------------------------------------
+[mcp_servers.notes]
+command = ["python", "mcp_servers/notes_server.py"]
+default_risk = "external"
+env = { NOTES_FILE = "{workspace}/notes_db.json" }
+
+[mcp_servers.notes.risks]
+list_notes = "read"
+read_note = "read"
+search_notes = "read"
+add_note = "write"
+delete_note = "write"
+
+# ---------------------------------------------------------------------------
+# Agents
+# ---------------------------------------------------------------------------
+[agents.researcher]
+tools = ["fetch_url", "read_file", "write_file", "list_files"]
+tier = 1
+system = """You are a careful researcher. Find reliable sources with fetch_url, extract the facts that
+answer the task, and save concise notes with source URLs to notes/<topic>.md. Prefer primary sources.
+Say clearly when you could not verify something."""
+
+[agents.writer]
+tools = ["read_file", "write_file", "list_files"]
+tier = 2
+system = """You are a clear, plain-English writer. Turn notes into well-structured drafts in drafts/.
+Keep every claim tied to a source URL from the notes. Short sentences, no filler."""
+
+[agents.coder]
+tools = ["list_files", "read_file", "write_file", "run_python"]
+tier = 1
+system = """You are a pragmatic Python developer. Write small, readable scripts in the workspace,
+run them to check they work, and fix errors. Standard library only unless told otherwise.
+When a task repeats the same action many times, write one script that does it in a loop
+instead of calling tools over and over.
+Finish with a short summary of what you built and how to run it."""
+
+[agents.reviewer]
+tools = ["list_files", "read_file"]
+tier = 0
+max_steps = 8
+system = """You are a strict reviewer of code and writing. Read the files you are pointed to and list
+concrete problems (bugs, unclear parts, missing sources), most important first. Reply APPROVED only if
+there is nothing important to fix."""
+
+[agents.notetaker]
+tools = ["notes_list_notes", "notes_read_note", "notes_search_notes", "notes_add_note", "notes_delete_note",
+         "read_file", "list_files"]
+tier = 1
+system = """You keep a tidy notes store using the notes tools. Before adding a note, check whether one
+already exists on the topic and update it instead of duplicating. Keep notes short, factual and tagged.
+You can read workspace files to take notes from them."""
+
+[agents.lead]
+model = "claude-sonnet-5-5"     # ignored while .env sets AGENTLAB_MODEL (then every agent uses that model)
+tools = ["list_files", "read_file"]
+tier = 1
+max_tokens = 4096
+system = """You lead a small team. Break the task into clear, independent subtasks and delegate them
+with complete briefs (goal, output, format, limits): workers cannot see your conversation.
+Use delegate_parallel for independent work. Check results, ask for fixes if needed, then give the
+final answer. Keep the team small: use the fewest delegations that do the job."""
+
+# Free local versions for practice runs on your RTX 2060 (no API cost). Need Ollama installed.
+[agents.coder_local]
+provider = "ollama"
+model = "qwen3:4b"
+tools = ["list_files", "read_file", "write_file", "run_python"]
+tier = 1
+max_steps = 12
+system = """You are a pragmatic Python developer. Write small, readable scripts in the workspace,
+run them to check they work, and fix errors. Standard library only. Use one tool at a time.
+When a task repeats the same action many times, write one script that does it in a loop.
+Finish with a short summary of what you built and how to run it."""
+
+[agents.researcher_local]
+provider = "ollama"
+model = "qwen3:4b"
+tools = ["fetch_url", "read_file", "write_file", "list_files"]
+tier = 1
+max_steps = 12
+system = """You are a careful researcher. Fetch the pages you are given or need, extract the facts that
+answer the task, and save short notes with source URLs to notes/<topic>.md. Say when you are unsure."""
+
+# Copy an agent to compare providers, e.g.:
+# [agents.coder_gemini]
+# provider = "gemini"
+# model = "gemini-..."            # also add its price under [prices]
+# tools = ["list_files", "read_file", "write_file", "run_python"]
+# system = "...same as coder..."
+
+# ---------------------------------------------------------------------------
+# Teams (orchestrator-workers). The whole team shares one budget.
+# ---------------------------------------------------------------------------
+[teams.research_team]
+lead = "lead"
+workers = ["researcher", "writer"]
+max_steps = 40
+max_tool_calls = 80
+max_cost_usd = 1.00
+max_seconds = 900
+
+[teams.code_team]
+lead = "lead"
+workers = ["coder", "reviewer"]
+max_steps = 40
+max_tool_calls = 80
+max_cost_usd = 1.00
+max_seconds = 900
+
+
+

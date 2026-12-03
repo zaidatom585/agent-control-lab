@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agentlab"
+version = "0.1.0"
+description = "A small, readable multi-agent lab for learning orchestration, control and cost discipline"
+requires-python = ">=3.9"
+dependencies = ["tomli>=1.1; python_version < '3.11'"]
+
+[project.optional-dependencies]
+anthropic = ["anthropic"]
+openai = ["openai"]          # also used for Gemini and Ollama (OpenAI-compatible endpoints)
+mcp = ["mcp>=2"]
+dev = ["pytest"]
+
+[project.scripts]
+agentlab = "agentlab.cli:main"
+
+[tool.setuptools]
+packages = ["agentlab"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
