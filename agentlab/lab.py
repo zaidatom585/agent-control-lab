@@ -14,12 +14,14 @@ from pathlib import Path
 from typing import Any
 
 from .agent import Agent, AgentResult
+from .codemode import build_code_tool
 from .costguard import CostConfig, CostGuard, SpendApprover, cli_spend_approver
 from .orchestrator import delegation_tools
-from .policy import Approver, Budget, PolicyGate, cli_approver
+from .policy import Approver, Budget, LinkedBudget, PolicyGate, cli_approver
 from .pricing import PRICES, Price
-from .providers import Provider, RetryingProvider, make_provider
-from .sysguard import check_local_model
+from .providers import (Provider, RetryingProvider, _same_model, make_provider,
+                        ollama_loaded_models, ollama_unload_others)
+from .sysguard import check_local_model, wait_for_free_vram
 from .tools import Workspace, build_default_registry
 from .tracing import Tracer
 from .workflows import LLM
@@ -53,10 +55,21 @@ class Lab:
     def __init__(self, config_path: str | Path = "agents.toml", workspace: str | Path | None = None,
                  runs_dir: str | Path = "runs", approver: Approver = cli_approver,
                  spend_approver: SpendApprover = cli_spend_approver, overrides: Overrides | None = None,
-                 allow_expensive: bool = False, echo: bool = True):
+                 allow_expensive: bool = False, keep_last: int | None = None, echo: bool = True):
         self.config_path = Path(config_path)
-        with self.config_path.open("rb") as f:
-            self.cfg: dict[str, Any] = tomllib.load(f)
+        # Notepad and PowerShell's Set-Content -Encoding utf8 (Windows PowerShell 5.1) both write a
+        # byte-order mark. tomllib reads it as a stray character and fails at line 1, column 1 with
+        # a message that says nothing about encoding. Decode with utf-8-sig, which drops a BOM if
+        # one is there and is plain utf-8 otherwise. load_dotenv does the same for .env.
+        try:
+            text = self.config_path.read_text(encoding="utf-8-sig")
+        except FileNotFoundError:
+            raise FileNotFoundError(
+                f"No config at {self.config_path}. Run from the project folder, or pass --config.") from None
+        try:
+            self.cfg: dict[str, Any] = tomllib.loads(text)
+        except tomllib.TOMLDecodeError as e:
+            raise ValueError(f"{self.config_path} is not valid TOML: {e}") from None
         self.defaults = self.cfg.get("defaults", {})
         # Extra prices from agents.toml, e.g. free-tier models: [prices] "model-name" = [0.0, 0.0]
         for model, rates in self.cfg.get("prices", {}).items():
@@ -67,7 +80,8 @@ class Lab:
         self.registry = build_default_registry(self.workspace)
         self.runs_dir = Path(runs_dir)
         self.policy = PolicyGate(approver)
-        self.overrides = overrides or Overrides()
+        self.keep_last = keep_last        # None = keep the whole history (default)
+        self.overrides = overrides or Overrides()   # explicit, e.g. a --provider/--model flag
         self.echo = echo
         cost_cfg = CostConfig.from_dict(self.cfg.get("cost", {}))
         cost_cfg.allow_expensive = allow_expensive or cost_cfg.allow_expensive
@@ -84,13 +98,32 @@ class Lab:
         return conf.get(key, self.defaults.get(key, fallback))
 
     def provider_name_model(self, conf: dict[str, Any]) -> tuple[str, str]:
-        provider = self.overrides.provider or self._setting(conf, "provider", "anthropic")
-        if provider == "ollama":
-            agent_model = conf.get("model") if conf.get("provider") == "ollama" else None
-            model = self.overrides.model or agent_model or self.machine.get("local_model", "qwen3:4b")
-        else:
-            model = self.overrides.model or self._setting(conf, "model", "claude-haiku-5-5")
-        return provider, model
+        """Resolve which provider and model an agent runs on.
+
+        Precedence, highest first:
+          1. an explicit --provider / --model flag
+          2. the agent's own config (so `coder_local` stays on Ollama)
+          3. .env (AGENTLAB_PROVIDER / AGENTLAB_MODEL)
+          4. [defaults] in agents.toml
+
+        The model comes from the same layer that chose the provider, so an agent pinned to a
+        local model is never handed a cloud model name, or the reverse.
+        """
+        layers: list[tuple[str | None, str | None]] = [
+            (self.overrides.provider, self.overrides.model),
+            (conf.get("provider"), conf.get("model")),
+            (os.environ.get("AGENTLAB_PROVIDER") or None, os.environ.get("AGENTLAB_MODEL") or None),
+            (self.defaults.get("provider"), self.defaults.get("model")),
+        ]
+        provider = next((p for p, _ in layers if p), "anthropic")
+
+        model = self.overrides.model
+        if not model:
+            start = next((i for i, (p, _) in enumerate(layers) if p), len(layers))
+            model = next((m for p, m in layers[start:] if m and p in (provider, None)), None)
+        if not model and provider == "ollama":
+            model = self.machine.get("local_model", "qwen3:4b")
+        return provider, model or self.defaults.get("model", "claude-haiku-5-5")
 
     def provider_for(self, conf: dict[str, Any]) -> Provider:
         provider, model = self.provider_name_model(conf)
@@ -99,6 +132,9 @@ class Lab:
                     "keep_alive": str(self.machine.get("keep_alive", "5m"))}
             if "think" in self.machine or "think" in conf:
                 opts["think"] = bool(conf.get("think", self.machine.get("think")))
+            if "temperature" in self.machine or "temperature" in conf:
+                opts["temperature"] = float(conf.get("temperature",
+                                                     self.machine.get("temperature")))
             inner = make_provider(provider, model, **opts)
         else:
             inner = make_provider(provider, model)
@@ -115,17 +151,67 @@ class Lab:
                                 max_delay=float(self.retry_cfg.get("max_delay_seconds", 60.0)),
                                 on_retry=on_retry)
 
+    def _max_tokens(self, conf: dict[str, Any]) -> int:
+        """Reply budget per model call.
+
+        A local reasoning model spends most of its output on thinking - one call emitted 1,941
+        tokens to produce a single write_file - so the cloud default of 2048 cuts it off before
+        it ever acts. An explicit per-agent value always wins.
+        """
+        if "max_tokens" in conf:
+            return int(conf["max_tokens"])
+        if self._is_local(conf):
+            return int(self.machine.get("local_max_tokens", 4096))
+        return int(self.defaults.get("max_tokens", 2048))
+
     def _is_local(self, conf: dict[str, Any]) -> bool:
         return self.provider_name_model(conf)[0] == "ollama"
+
+    def _call_limits(self, conf: dict[str, Any]) -> dict[str, Any]:
+        """Tool-call limits, which mean different things in the two modes.
+
+        With one tool call per step, a total of 30 is a sensible ceiling. In Code Mode a single
+        script can make dozens of gated calls - twenty files is twenty writes plus twenty runs -
+        so the total has to be far larger, and the thing that actually catches a runaway loop is
+        the per-step cap.
+
+        Precedence matters here. The agent's own setting always wins. Otherwise a code-mode
+        agent takes whichever is larger, the [defaults] value or the code-mode floor: a
+        [defaults] of 30 written for tool mode must not cripple Code Mode, while someone who
+        deliberately raises it to 500 still gets 500.
+        """
+        code_mode = bool(conf.get("code_mode"))
+        if "max_tool_calls" in conf:
+            total = int(conf["max_tool_calls"])
+        else:
+            configured = int(self.defaults.get("max_tool_calls", 30))
+            total = max(configured, 300) if code_mode else configured
+
+        if "max_calls_per_step" in conf:
+            per_step = conf["max_calls_per_step"]
+        else:
+            per_step = self.defaults.get("max_calls_per_step", 100 if code_mode else None)
+        return {"max_tool_calls": total,
+                "max_calls_per_step": None if per_step is None else int(per_step)}
 
     def budget_for(self, conf: dict[str, Any], local: bool = False) -> Budget:
         seconds = self._setting(conf, "max_seconds", 300)
         if local:  # local models on a laptop GPU are slower; give them more time
             seconds = max(seconds, int(self.machine.get("local_max_seconds", 900)))
         return Budget(max_steps=self._setting(conf, "max_steps", 15),
-                      max_tool_calls=self._setting(conf, "max_tool_calls", 30),
                       max_cost_usd=self._setting(conf, "max_cost_usd", 0.25),
-                      max_seconds=seconds)
+                      max_seconds=seconds, **self._call_limits(conf))
+
+    def _worker_budget(self, name: str, shared: Budget) -> LinkedBudget:
+        """A worker's own limits, drawing from the team's shared pool."""
+        conf = self.agents_cfg.get(name, {})
+        limits = self._call_limits(conf)
+        return LinkedBudget(shared,
+                            max_steps=self._setting(conf, "max_steps", 15),
+                            max_tool_calls=limits["max_tool_calls"],
+                            max_calls_per_step=limits["max_calls_per_step"],
+                            max_cost_usd=self._setting(conf, "max_cost_usd", 0.25),
+                            max_seconds=self._setting(conf, "max_seconds", 300))
 
     def preflight(self, agent_names: list[str]) -> bool:
         """Check free RAM / GPU memory once per local model before loading it."""
@@ -135,6 +221,24 @@ class Lab:
             if provider != "ollama" or model in self._checked_local:
                 continue
             self._checked_local.add(model)
+
+            # Ollama's keep_alive holds the last run's model in VRAM for minutes. On a small
+            # card that is enough to fail the next run, so drop anything resident that isn't
+            # the model we're about to use, then wait for the driver to hand the memory back.
+            # Same model as last time? It stays loaded, and the run skips the reload.
+            freed = ollama_unload_others(model)
+            if freed:
+                self.guard.notify(f"freed the GPU: unloaded {', '.join(freed)}", "info")
+                wait_for_free_vram(float(self.machine.get("min_free_vram_gb", 3.5)),
+                                   note=lambda m: self.guard.notify(m, "warn"))
+
+            # A model that is already resident needs no more VRAM. Checking free memory against
+            # its size here asks the wrong question and answers it wrongly: the memory is low
+            # *because* the model we want is sitting in it. This blocked every task after the
+            # first in an eval, and unattended there is nobody to overrule it.
+            if any(_same_model(n, model) for n in ollama_loaded_models()):
+                self.guard.notify(f"{model} already loaded; skipping the memory check", "info")
+                continue
 
             def ask(q: str) -> bool:
                 answer = self.spend_approver(q)
@@ -153,9 +257,17 @@ class Lab:
         conf = self.agents_cfg[name]
         self._ensure_mcp_tools(conf.get("tools", []))
         tools = self.registry.subset(conf.get("tools", [])) + list(extra_tools or [])
+        tier = int(self._setting(conf, "tier", 1))
+        if conf.get("code_mode"):
+            # One tool instead of many: the rest become functions the model calls from Python.
+            # Same gate, same allowlist, same tier - only the way they are offered changes.
+            tools = [build_code_tool(tools, self.policy, name, tier, budget, tracer,
+                                     workspace=self.workspace)]
         return Agent(name=name, provider=self.provider_for(conf), system=conf["system"], tools=tools,
-                     tier=int(self._setting(conf, "tier", 1)), policy=self.policy, budget=budget,
-                     tracer=tracer, max_tokens=int(self._setting(conf, "max_tokens", 2048)), guard=self.guard)
+                     tier=tier, policy=self.policy, budget=budget,
+                     tracer=tracer, max_tokens=self._max_tokens(conf), guard=self.guard,
+                     keep_last=self.keep_last if self.keep_last is not None
+                     else conf.get("keep_last", self.defaults.get("keep_last")))
 
     def _ensure_mcp_tools(self, tool_names: list[str]) -> None:
         """Start any MCP server whose tools an agent uses (once), registering its tools."""
@@ -194,7 +306,8 @@ class Lab:
         budget = self.budget_for(tconf, any_local)  # one budget shared by lead and all workers
         # One GPU: local workers run one at a time (parallel requests just queue and use more memory).
         max_parallel = 1 if any_local else int(self.machine.get("max_parallel", 2))
-        tools = delegation_tools(workers, lambda w: self.build_agent(w, budget, tracer), max_parallel)
+        tools = delegation_tools(workers, lambda w: self.build_agent(w, self._worker_budget(w, budget),
+                                                                     tracer), max_parallel)
         lead = self.build_agent(tconf["lead"], budget, tracer, extra_tools=tools)
         result = lead.run(task)
         self._footer(tracer)

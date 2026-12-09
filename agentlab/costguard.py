@@ -72,7 +72,7 @@ class CostGuard:
     def __init__(self, config: CostConfig, runs_dir: str | Path = "runs",
                  approver: SpendApprover = cli_spend_approver, echo: bool = True):
         self.cfg = config
-        self.runs_dir = Path(runs_dir)
+        self.runs_dir = Path(runs_dir).resolve()   # see Tracer: never depend on cwd
         self.runs_dir.mkdir(parents=True, exist_ok=True)
         self.ledger_path = self.runs_dir / "spend.json"
         self.alert_path = self.runs_dir / "alerts.log"

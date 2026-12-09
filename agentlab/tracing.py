@@ -13,7 +13,10 @@ from typing import Any
 class Tracer:
     def __init__(self, runs_dir: str | Path = "runs", run_id: str | None = None, echo: bool = True):
         self.run_id = run_id or time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
-        self.path = Path(runs_dir) / f"{self.run_id}.jsonl"
+        # Absolute, so writing a trace never depends on the working directory. Code Mode runs
+        # generated code with the workspace as cwd; a relative path here meant the first event
+        # after a successful write_file raised FileNotFoundError and killed the agent's script.
+        self.path = (Path(runs_dir) / f"{self.run_id}.jsonl").resolve()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.echo = echo
         self._lock = threading.Lock()

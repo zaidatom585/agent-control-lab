@@ -34,6 +34,7 @@ class LLMResponse:
     usage: Usage = field(default_factory=Usage)
     stop_reason: str = "end"  # "end" | "tool_use" | "max_tokens"
     model: str = ""
+    thinking: str = ""        # reasoning models return this separately from the answer
 
 
 # Neutral message shapes (plain dicts keep tracing and debugging simple):

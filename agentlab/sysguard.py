@@ -97,3 +97,25 @@ def check_local_model(model: str, min_free_ram_gb: float, ask: Callable[[str], b
     if not problems:
         return True
     return ask("Memory is tight: " + "; ".join(problems) + ".")
+
+
+def wait_for_free_vram(need_gb: float, timeout: float = 45.0, poll: float = 2.0,
+                       note: Callable[[str], None] | None = None) -> bool:
+    """Wait for the driver to hand VRAM back after an unload.
+
+    Unloading is a request, not an instant. Without this, the next model tries to load into
+    memory the previous one has not released yet and fails with a confusing out-of-memory
+    error. Returns True once `need_gb` is free, or if this machine reports no GPU.
+    """
+    import time as _time
+
+    deadline = _time.monotonic() + timeout
+    while True:
+        free = memory_info().vram_free_gb
+        if free is None or free >= need_gb:
+            return True
+        if _time.monotonic() >= deadline:
+            if note:
+                note(f"GPU still has only {free:.1f} GB free after {timeout:.0f}s; loading anyway")
+            return False
+        _time.sleep(poll)

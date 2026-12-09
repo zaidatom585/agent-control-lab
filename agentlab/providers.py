@@ -170,7 +170,8 @@ class OpenAICompatProvider:
 # --------------------------------------------------------------------------- #
 class OllamaProvider:
     def __init__(self, model: str, host: str | None = None, num_ctx: int = 8192,
-                 keep_alive: str = "5m", think: bool | None = None, timeout: int = 600):
+                 keep_alive: str = "5m", think: bool | None = None, timeout: int = 600,
+                 temperature: float | None = None):
         self.model = model
         self.host = (host or os.environ.get("OLLAMA_HOST") or "http://localhost:11434").rstrip("/")
         if not self.host.startswith("http"):
@@ -178,7 +179,8 @@ class OllamaProvider:
         self.num_ctx = num_ctx          # context window; bigger = more VRAM
         self.keep_alive = keep_alive    # how long the model stays loaded after the last call
         self.think = think              # Qwen3-style thinking mode; False = faster, fewer tokens
-        self.timeout = timeout
+        self.temperature = temperature  # 0 = greedy: near-deterministic, so an eval measures
+        self.timeout = timeout          # the change you made and not the sampler
 
     @staticmethod
     def _to_native(system: str, messages: list[Message]) -> list[dict[str, Any]]:
@@ -202,22 +204,54 @@ class OllamaProvider:
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:  # noqa: S310 (local host)
                 return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            # Ollama answered and said no. Surface its reason: telling someone to check whether the
+            # app is running, when the app just rejected an option, sends them hunting in the wrong place.
+            try:
+                body = json.loads(e.read().decode("utf-8")).get("error", "")
+            except Exception:
+                body = ""
+            raise RuntimeError(f"Ollama rejected the request ({e.code}): {body or e.reason}") from None
         except urllib.error.URLError as e:
             raise RuntimeError(f"Can't reach Ollama at {self.host}. Is the Ollama app running? "
                                f"Try: ollama pull {self.model}") from e
+
+    def unload(self) -> bool:
+        """Drop this model from VRAM now, instead of waiting out keep_alive.
+
+        keep_alive keeps a model resident so the next step doesn't pay the reload, which is
+        right during a run and wrong between two models on one 6 GB card: the first is still
+        holding memory the second needs. Returns False if Ollama couldn't be reached.
+        """
+        try:
+            self._post({"model": self.model, "messages": [], "keep_alive": 0})
+            return True
+        except RuntimeError:
+            return False
 
     def chat(self, system, messages, tools, max_tokens=2048):
         payload: dict[str, Any] = {
             "model": self.model, "messages": self._to_native(system, messages), "stream": False,
             "keep_alive": self.keep_alive,
-            "options": {"num_ctx": self.num_ctx, "num_predict": max_tokens},
+            "options": {"num_ctx": self.num_ctx, "num_predict": max_tokens,
+                        **({} if self.temperature is None else {"temperature": self.temperature})},
         }
         if tools:
             payload["tools"] = [{"type": "function", "function": {"name": t["name"], "description": t["description"],
                                                                    "parameters": t["parameters"]}} for t in tools]
         if self.think is not None:
             payload["think"] = self.think
-        data = self._post(payload)
+        try:
+            data = self._post(payload)
+        except RuntimeError as e:
+            # Thinking is a per-model capability: Llama and the Qwen instruct builds reject it.
+            # One machine-wide `think` setting shouldn't stop you comparing models, so drop the
+            # option and retry once, then remember not to send it again this run.
+            if "think" not in payload or "think" not in str(e).lower():
+                raise
+            payload.pop("think")
+            self.think = None
+            data = self._post(payload)
         msg = data.get("message", {})
         calls = []
         for i, tc in enumerate(msg.get("tool_calls") or []):
@@ -232,8 +266,12 @@ class OllamaProvider:
         usage = Usage(input_tokens=data.get("prompt_eval_count", 0) or 0,
                       output_tokens=data.get("eval_count", 0) or 0)
         stop = "tool_use" if calls else ("max_tokens" if data.get("done_reason") == "length" else "end")
+        # With thinking on, Ollama returns the reasoning in its own field. Dropping it meant a
+        # reply that was *all* reasoning arrived here as an empty string and was reported as a
+        # finished answer. Keep it for the trace; it never counts as the answer.
         return LLMResponse(text=msg.get("content") or "", tool_calls=calls, usage=usage,
-                           stop_reason=stop, model=self.model)
+                           stop_reason=stop, model=self.model,
+                           thinking=msg.get("thinking") or "")
 
 
 # --------------------------------------------------------------------------- #
@@ -350,3 +388,49 @@ def make_provider(provider: str, model: str, **overrides: Any) -> Provider:
         opts = {**PRESETS[provider], **overrides}
         return OpenAICompatProvider(model=model, **opts)
     raise ValueError(f"Unknown provider '{provider}'. Use one of: mock, anthropic, ollama, {', '.join(PRESETS)}")
+
+
+# --------------------------------------------------------------------------- #
+# Ollama housekeeping (free the GPU between models)
+# --------------------------------------------------------------------------- #
+def _ollama_host(host: str | None = None) -> str:
+    h = (host or os.environ.get("OLLAMA_HOST") or "http://localhost:11434").rstrip("/")
+    return h if h.startswith("http") else "http://" + h
+
+
+def ollama_loaded_models(host: str | None = None) -> list[str]:
+    """Models currently resident in memory, newest first. Empty if Ollama isn't reachable."""
+    try:
+        with urllib.request.urlopen(f"{_ollama_host(host)}/api/ps", timeout=5) as r:  # noqa: S310
+            return [m["name"] for m in json.loads(r.read().decode("utf-8")).get("models", [])]
+    except Exception:
+        return []
+
+
+def _same_model(a: str, b: str) -> bool:
+    """`qwen3:4b` and `qwen3:4b` are one model; a bare name means the `latest` tag."""
+    tag = lambda s: s if ":" in s else s + ":latest"
+    return tag(a) == tag(b)
+
+
+def ollama_unload_others(keep: str, host: str | None = None) -> list[str]:
+    """Unload every resident model except `keep`.
+
+    Called before a local run so the previous run's model stops holding VRAM the next one
+    needs, while a rerun of the same model stays warm and skips the reload.
+    """
+    dropped = []
+    for name in ollama_loaded_models(host):
+        if _same_model(name, keep):
+            continue
+        if OllamaProvider(name, host=host).unload():
+            dropped.append(name)
+    return dropped
+
+
+def ollama_unload_all(host: str | None = None) -> list[str]:
+    """Unload every resident model. Returns the names it asked to drop."""
+    names = ollama_loaded_models(host)
+    for name in names:
+        OllamaProvider(name, host=host).unload()
+    return names

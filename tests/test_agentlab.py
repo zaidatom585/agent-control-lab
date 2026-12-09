@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 
 import pytest
 
-from agentlab import pricing
+from agentlab import cli, pricing
 from agentlab.agent import Agent
 from agentlab.costguard import CostConfig, CostGuard, SpendRefused
 from agentlab.lab import Lab, Overrides
 from agentlab.orchestrator import delegation_tools
-from agentlab.policy import Budget, PolicyGate, allow_all, deny_all
+from agentlab.policy import Budget, PolicyGate, allow_all, deny_all, BudgetExceeded
 from agentlab.providers import AnthropicProvider, MockProvider
 from agentlab.schema import LLMResponse, ToolCall, Usage
 from agentlab.tools import Workspace, build_default_registry
@@ -29,6 +30,19 @@ def env(tmp_path):
     reg = build_default_registry(ws)
     tracer = Tracer(tmp_path / "runs", echo=False)
     return ws, reg, tracer, tmp_path
+
+
+@pytest.fixture(autouse=True)
+def _no_ambient_env(monkeypatch):
+    """Run every test as if there were no .env.
+
+    AGENTLAB_PROVIDER outranks [defaults] by design, so without this a test that reads
+    [defaults] passes on a clean machine and fails on a developer's - which is how six
+    tests "broke" after a change that had nothing to do with them. A test that wants the
+    variable can still set it; monkeypatch.setenv runs after this fixture.
+    """
+    for var in ("AGENTLAB_PROVIDER", "AGENTLAB_MODEL"):
+        monkeypatch.delenv(var, raising=False)
 
 
 def make_agent(env, script, tools, tier, approver=allow_all, budget=None, guard=None, model="mock"):
@@ -297,9 +311,29 @@ def test_lab_local_mode_settings(tmp_path, monkeypatch):
     lab = Lab(cfg, workspace=tmp_path / "ws", runs_dir=tmp_path / "runs", approver=deny_all,
               overrides=Overrides(provider="ollama"), echo=False)
     prov = lab.provider_for(lab.agents_cfg["coder"])
-    assert prov.model == "qwen3:4b" and prov.num_ctx == 8192 and prov.think is False
-    assert lab.budget_for(lab.agents_cfg["coder"], local=True).max_seconds == 900
+    # Assert the wiring, not the tuning: these are knobs meant to be changed in agents.toml,
+    # and hard-coding their values made a config experiment look like a broken build.
+    machine = lab.machine
+    assert prov.model == machine.get("local_model", "qwen3:4b")
+    assert prov.num_ctx == machine.get("num_ctx", 8192)
+    assert prov.think is bool(machine["think"])
+    assert lab.budget_for(lab.agents_cfg["coder"], local=True).max_seconds == machine["local_max_seconds"]
     assert lab.preflight(["coder", "lead"])
+
+
+def test_machine_settings_reach_the_provider(tmp_path, monkeypatch):
+    """The same wiring, pinned to a config this test owns, so a real value is still checked."""
+    from agentlab import sysguard
+    monkeypatch.setattr(sysguard, "memory_info", lambda: sysguard.MemoryInfo(8.0, 16.0, 5.5, 6.0))
+    cfg = tmp_path / "agents.toml"
+    cfg.write_text('[defaults]\nprovider = "ollama"\n'
+                   '[machine]\nlocal_model = "qwen3:4b"\nnum_ctx = 4096\nthink = true\n'
+                   'local_max_seconds = 1200\n'
+                   '[agents.a]\ntools = []\nsystem = "s"\n', encoding="utf-8")
+    lab = Lab(cfg, workspace=tmp_path / "ws", runs_dir=tmp_path / "runs", echo=False)
+    prov = lab.provider_for(lab.agents_cfg["a"])
+    assert (prov.model, prov.num_ctx, prov.think) == ("qwen3:4b", 4096, True)
+    assert lab.budget_for(lab.agents_cfg["a"], local=True).max_seconds == 1200
 
 
 def test_prices_from_config_and_env_defaults(tmp_path, monkeypatch):
@@ -452,3 +486,709 @@ def test_lab_wraps_providers_with_retry(tmp_path):
               overrides=Overrides("mock", "mock"))
     p = lab.provider_for(lab.agents_cfg["coder"])
     assert isinstance(p, RetryingProvider) and p.max_attempts == 4 and p.model == "mock"
+
+
+# ----------------------------------------------------------------- per-worker budgets in a team
+def test_worker_budget_caps_one_worker_without_stopping_the_team(env):
+    from agentlab.policy import LinkedBudget
+    ws, reg, tracer, _ = env
+    shared = Budget(max_steps=40)
+    worker_budget = LinkedBudget(shared, max_steps=2)
+
+    def make_worker(name):
+        return Agent(name, MockProvider(script=[call("list_files") for _ in range(20)]), "w",
+                     reg.subset(["list_files"]), 1, PolicyGate(allow_all), worker_budget, tracer)
+
+    tools = delegation_tools(["wanderer"], make_worker)
+    lead = Agent("lead", MockProvider(script=[call("delegate", worker="wanderer", task="go"),
+                                              LLMResponse(text="worker stopped early; here is my answer")]),
+                 "lead", tools, 1, PolicyGate(allow_all), shared, tracer)
+    res = lead.run("team task")
+    assert res.status == "done"                      # the lead survives a capped worker
+    tool_msg = next(m for m in res.messages if m["role"] == "tool")
+    assert "worker limit" in tool_msg["content"]     # the worker hit its own cap, not the team's
+    assert shared.steps == 4                         # lead 2 + worker 2, all on the shared pool
+
+
+def test_lab_gives_each_worker_its_own_budget(tmp_path):
+    from pathlib import Path
+    from agentlab.policy import LinkedBudget
+    cfg = Path(__file__).resolve().parents[1] / "agents.toml"
+    lab = Lab(cfg, workspace=tmp_path / "ws", runs_dir=tmp_path / "runs", echo=False,
+              overrides=Overrides("mock", "mock"))
+    shared = Budget(max_steps=40)
+    wb = lab._worker_budget("reviewer", shared)
+    assert isinstance(wb, LinkedBudget) and wb.parent is shared
+    assert wb.max_steps == lab.agents_cfg["reviewer"].get("max_steps", 15)
+
+
+# ----------------------------------------------------------------- provider/model precedence
+@pytest.fixture
+def precedence_lab(tmp_path, monkeypatch):
+    cfg = tmp_path / "agents.toml"
+    cfg.write_text('''[defaults]
+provider = "gemini"
+model = "gemini-flash"
+[machine]
+local_model = "qwen3:4b"
+[agents.cloud]
+tools = []
+system = "s"
+[agents.local]
+provider = "ollama"
+model = "qwen3:4b"
+tools = []
+system = "s"
+[agents.pinned_model]
+model = "claude-sonnet-5-5"
+tools = []
+system = "s"
+''', encoding="utf-8")
+
+    def make(**kw):
+        return Lab(cfg, workspace=tmp_path / "ws", runs_dir=tmp_path / "runs", echo=False, **kw)
+    make.config = cfg       # so a test can go through the CLI, which takes a config path
+    make.tmp_path = tmp_path
+    return make
+
+
+def test_env_does_not_override_an_agents_own_provider(precedence_lab, monkeypatch):
+    monkeypatch.setenv("AGENTLAB_PROVIDER", "gemini")
+    monkeypatch.setenv("AGENTLAB_MODEL", "gemini-flash-lite")
+    lab = precedence_lab()
+    # the local agent keeps Ollama even though .env names a cloud provider
+    assert lab.provider_name_model(lab.agents_cfg["local"]) == ("ollama", "qwen3:4b")
+    # an agent with no provider of its own follows .env
+    assert lab.provider_name_model(lab.agents_cfg["cloud"]) == ("gemini", "gemini-flash-lite")
+    # a model pinned for another provider is not carried across
+    assert lab.provider_name_model(lab.agents_cfg["pinned_model"]) == ("gemini", "gemini-flash-lite")
+
+
+def test_explicit_flags_beat_everything(precedence_lab, monkeypatch):
+    monkeypatch.setenv("AGENTLAB_PROVIDER", "gemini")
+    lab = precedence_lab(overrides=Overrides(provider="ollama"))
+    assert lab.provider_name_model(lab.agents_cfg["cloud"]) == ("ollama", "qwen3:4b")
+    lab = precedence_lab(overrides=Overrides(model="gemini-3.6-flash"))
+    assert lab.provider_name_model(lab.agents_cfg["cloud"])[1] == "gemini-3.6-flash"
+
+
+def test_falls_back_to_toml_defaults_with_no_env(precedence_lab):
+    lab = precedence_lab()
+    assert lab.provider_name_model(lab.agents_cfg["cloud"]) == ("gemini", "gemini-flash")
+    assert lab.provider_name_model(lab.agents_cfg["local"]) == ("ollama", "qwen3:4b")
+
+
+def _cli_args(config, **kw):
+    """The fields cli._lab reads. Mirrors what argparse hands it."""
+    fields = dict(config=str(config), provider=None, model=None, dry_run=False, local=False,
+                  allow_expensive=False, approve_tools=True, approve_spend=True, quiet=True,
+                  keep_last=None)
+    fields.update(kw)
+    return argparse.Namespace(**fields)
+
+
+def test_cli_does_not_pass_env_in_as_a_flag(precedence_lab, monkeypatch):
+    """.env must arrive at the .env layer, not disguised as a --provider flag.
+
+    This is the bug that made `run coder_local` sit on Gemini: cli._lab folded
+    AGENTLAB_PROVIDER into Overrides, the top layer, so a global default beat the agent's
+    own provider. The lab-level tests passed throughout, because they build Lab directly.
+    """
+    monkeypatch.setenv("AGENTLAB_PROVIDER", "gemini")
+    monkeypatch.setenv("AGENTLAB_MODEL", "gemini-flash-lite")
+    lab = cli._lab(_cli_args(precedence_lab.config), workspace=precedence_lab.tmp_path / "ws")
+
+    assert lab.overrides.provider is None, "only a real flag may occupy the override layer"
+    assert lab.provider_name_model(lab.agents_cfg["local"]) == ("ollama", "qwen3:4b")
+    assert lab.provider_name_model(lab.agents_cfg["cloud"]) == ("gemini", "gemini-flash-lite")
+
+
+def test_cli_flags_and_local_still_win(precedence_lab, monkeypatch):
+    monkeypatch.setenv("AGENTLAB_PROVIDER", "gemini")
+    args = _cli_args(precedence_lab.config, provider="anthropic", model="claude-haiku-5-5")
+    lab = cli._lab(args, workspace=precedence_lab.tmp_path / "ws")
+    assert lab.provider_name_model(lab.agents_cfg["local"]) == ("anthropic", "claude-haiku-5-5")
+
+    lab = cli._lab(_cli_args(precedence_lab.config, local=True), workspace=precedence_lab.tmp_path / "ws")
+    assert lab.provider_name_model(lab.agents_cfg["cloud"]) == ("ollama", "qwen3:4b")
+
+    lab = cli._lab(_cli_args(precedence_lab.config, dry_run=True), workspace=precedence_lab.tmp_path / "ws")
+    assert lab.provider_name_model(lab.agents_cfg["local"]) == ("mock", "mock")
+
+
+def test_a_truncated_reply_is_not_reported_as_done(env):
+    """qwen3:4b narrated its plan for 2048 tokens and never called a tool; the run said 'done'.
+
+    Without this, an eval scores a model that ran out of room mid-sentence as a pass.
+    """
+    cut_off = LLMResponse(text="Okay, the user wants me to write hello.py. Let me think about how",
+                          stop_reason="max_tokens")
+    agent = make_agent(env, [cut_off], ["write_file"], tier=1)
+    result = agent.run("write hello.py")
+
+    assert result.status == "truncated"
+    assert "without calling a tool" in result.text
+
+
+def test_a_normal_final_reply_is_still_done(env):
+    agent = make_agent(env, [LLMResponse(text="All finished.", stop_reason="end")], ["write_file"], tier=1)
+    result = agent.run("say you are finished")
+    assert result.status == "done"
+    assert result.text == "All finished."
+
+
+def test_config_with_a_bom_still_loads(tmp_path):
+    """PowerShell 5.1's Set-Content -Encoding utf8 writes a BOM; tomllib chokes on it.
+
+    The error says 'Invalid statement at line 1, column 1' and never mentions encoding,
+    which cost an afternoon once already.
+    """
+    cfg = tmp_path / "agents.toml"
+    body = '[defaults]\nprovider = "mock"\nmodel = "mock"\n[agents.a]\ntools = []\nsystem = "s"\n'
+    cfg.write_bytes(b"\xef\xbb\xbf" + body.encode("utf-8"))
+
+    lab = Lab(cfg, workspace=tmp_path / "ws", runs_dir=tmp_path / "runs", echo=False)
+    assert lab.defaults["provider"] == "mock"
+    assert "a" in lab.agents_cfg
+
+
+def test_broken_config_says_what_is_wrong(tmp_path):
+    cfg = tmp_path / "agents.toml"
+    cfg.write_text("this is not toml\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="not valid TOML"):
+        Lab(cfg, workspace=tmp_path / "ws", runs_dir=tmp_path / "runs", echo=False)
+
+
+def test_missing_config_says_where_it_looked(tmp_path):
+    with pytest.raises(FileNotFoundError, match="No config at"):
+        Lab(tmp_path / "nope.toml", workspace=tmp_path / "ws", runs_dir=tmp_path / "runs", echo=False)
+
+
+# ----------------------------------------------------------------- ollama quirks
+def test_ollama_drops_think_for_models_that_reject_it(monkeypatch):
+    """Llama and the instruct builds reject `think`; one machine-wide setting must not block them."""
+    from agentlab.providers import OllamaProvider
+
+    seen = []
+
+    def fake_post(self, payload):
+        seen.append(dict(payload))
+        if "think" in payload:
+            raise RuntimeError('Ollama rejected the request (400): "qwen" does not support thinking')
+        return {"message": {"content": "hi", "tool_calls": []},
+                "prompt_eval_count": 10, "eval_count": 2, "done_reason": "stop"}
+
+    monkeypatch.setattr(OllamaProvider, "_post", fake_post)
+    prov = OllamaProvider("llama3.2:3b", think=True)
+    resp = prov.chat("sys", [{"role": "user", "content": "hi"}], tools=[])
+
+    assert resp.text == "hi"
+    assert [("think" in p) for p in seen] == [True, False], "should retry once without think"
+    assert prov.think is None, "should stop sending think for the rest of the run"
+    prov.chat("sys", [{"role": "user", "content": "again"}], tools=[])
+    assert "think" not in seen[-1]
+
+
+def test_ollama_other_errors_are_not_swallowed(monkeypatch):
+    from agentlab.providers import OllamaProvider
+
+    def fake_post(self, payload):
+        raise RuntimeError("Ollama rejected the request (404): model not found")
+
+    monkeypatch.setattr(OllamaProvider, "_post", fake_post)
+    with pytest.raises(RuntimeError, match="model not found"):
+        OllamaProvider("nope:1b", think=True).chat("sys", [{"role": "user", "content": "hi"}], tools=[])
+
+
+def test_ollama_http_error_reports_the_servers_reason(monkeypatch):
+    """A 400 from a running Ollama must not be reported as 'is the app running?'."""
+    import io
+    import urllib.error
+    import urllib.request
+    from agentlab.providers import OllamaProvider
+
+    def boom(req, timeout=None):
+        raise urllib.error.HTTPError(req.full_url, 400, "Bad Request", {},
+                                     io.BytesIO(b'{"error":"model requires more system memory"}'))
+
+    monkeypatch.setattr(urllib.request, "urlopen", boom)
+    with pytest.raises(RuntimeError, match="more system memory"):
+        OllamaProvider("qwen3:4b").chat("sys", [{"role": "user", "content": "hi"}], tools=[])
+
+
+def test_unload_asks_ollama_to_drop_the_model(monkeypatch):
+    """keep_alive holds a model in VRAM; between two models on one card that is a failure."""
+    from agentlab.providers import OllamaProvider
+
+    sent = []
+    monkeypatch.setattr(OllamaProvider, "_post", lambda self, payload: sent.append(payload) or {})
+    assert OllamaProvider("qwen3:4b").unload() is True
+    assert sent == [{"model": "qwen3:4b", "messages": [], "keep_alive": 0}]
+
+
+def test_unload_is_quiet_when_ollama_is_not_running(monkeypatch):
+    from agentlab.providers import OllamaProvider
+
+    def boom(self, payload):
+        raise RuntimeError("Can't reach Ollama at http://localhost:11434.")
+
+    monkeypatch.setattr(OllamaProvider, "_post", boom)
+    assert OllamaProvider("qwen3:4b").unload() is False
+
+
+def test_unload_all_drops_every_resident_model(monkeypatch):
+    from agentlab import providers
+
+    monkeypatch.setattr(providers, "ollama_loaded_models", lambda host=None: ["a:1b", "b:2b"])
+    dropped = []
+    monkeypatch.setattr(providers.OllamaProvider, "unload",
+                        lambda self: dropped.append(self.model) or True)
+    assert providers.ollama_unload_all() == ["a:1b", "b:2b"]
+    assert dropped == ["a:1b", "b:2b"]
+
+
+def test_preflight_frees_the_gpu_but_keeps_the_model_it_needs(tmp_path, monkeypatch):
+    """The previous run's model holds VRAM for minutes; the next run must not die of it.
+
+    A rerun of the same model has to stay loaded, or every run pays a 2.5 GB reload.
+    """
+    from agentlab import lab as lab_mod
+    from agentlab import sysguard
+
+    monkeypatch.setattr(sysguard, "memory_info", lambda: sysguard.MemoryInfo(8.0, 16.0, 5.5, 6.0))
+    monkeypatch.setattr(lab_mod, "check_local_model", lambda *a, **k: True)
+    monkeypatch.setattr(lab_mod, "wait_for_free_vram", lambda *a, **k: True)
+    asked = []
+    monkeypatch.setattr(lab_mod, "ollama_unload_others",
+                        lambda keep, host=None: asked.append(keep) or ["old:7b"])
+
+    cfg = tmp_path / "agents.toml"
+    cfg.write_text('[defaults]\nprovider = "ollama"\n[machine]\nlocal_model = "qwen3:4b"\n'
+                   '[agents.a]\ntools = []\nsystem = "s"\n', encoding="utf-8")
+    lab = Lab(cfg, workspace=tmp_path / "ws", runs_dir=tmp_path / "runs", echo=False)
+
+    assert lab.preflight(["a"]) is True
+    assert asked == ["qwen3:4b"], "must keep the model it is about to use"
+
+
+def test_unload_others_keeps_the_named_model(monkeypatch):
+    from agentlab import providers
+
+    monkeypatch.setattr(providers, "ollama_loaded_models",
+                        lambda host=None: ["qwen3:4b", "llama3.2:3b", "mistral"])
+    dropped = []
+    monkeypatch.setattr(providers.OllamaProvider, "unload",
+                        lambda self: dropped.append(self.model) or True)
+
+    assert providers.ollama_unload_others("qwen3:4b") == ["llama3.2:3b", "mistral"]
+    assert "qwen3:4b" not in dropped
+    # a bare name means the latest tag, so this is the same model and must survive
+    dropped.clear()
+    assert providers.ollama_unload_others("mistral:latest") == ["qwen3:4b", "llama3.2:3b"]
+
+
+def test_preflight_skips_the_memory_check_when_the_model_is_already_loaded(tmp_path, monkeypatch):
+    """Low VRAM *because the model we want is in it* is not a reason to refuse the run.
+
+    This cancelled 7 of 8 eval tasks: unload_others correctly kept qwen3:4b resident, then the
+    guard saw 2.1 GB free, decided it could not fit, and unattended nobody could overrule it.
+    """
+    from agentlab import lab as lab_mod
+    from agentlab import sysguard
+
+    monkeypatch.setattr(sysguard, "memory_info", lambda: sysguard.MemoryInfo(6.3, 15.8, 2.1, 6.0))
+    monkeypatch.setattr(lab_mod, "ollama_unload_others", lambda keep, host=None: [])
+    monkeypatch.setattr(lab_mod, "ollama_loaded_models", lambda host=None: ["qwen3:4b"])
+    called = []
+    monkeypatch.setattr(lab_mod, "check_local_model",
+                        lambda *a, **k: called.append(a) or False)   # would refuse if consulted
+
+    cfg = tmp_path / "agents.toml"
+    cfg.write_text('[defaults]\nprovider = "ollama"\n[machine]\nlocal_model = "qwen3:4b"\n'
+                   '[agents.a]\ntools = []\nsystem = "s"\n', encoding="utf-8")
+    lab = Lab(cfg, workspace=tmp_path / "ws", runs_dir=tmp_path / "runs", echo=False)
+
+    assert lab.preflight(["a"]) is True
+    assert called == [], "the model is already in memory; there is nothing to check"
+
+
+def test_preflight_still_checks_when_nothing_is_loaded(tmp_path, monkeypatch):
+    from agentlab import lab as lab_mod
+    from agentlab import sysguard
+
+    monkeypatch.setattr(sysguard, "memory_info", lambda: sysguard.MemoryInfo(6.3, 15.8, 2.1, 6.0))
+    monkeypatch.setattr(lab_mod, "ollama_unload_others", lambda keep, host=None: [])
+    monkeypatch.setattr(lab_mod, "ollama_loaded_models", lambda host=None: [])
+    monkeypatch.setattr(lab_mod, "check_local_model", lambda *a, **k: False)
+
+    cfg = tmp_path / "agents.toml"
+    cfg.write_text('[defaults]\nprovider = "ollama"\n[machine]\nlocal_model = "qwen3:4b"\n'
+                   '[agents.a]\ntools = []\nsystem = "s"\n', encoding="utf-8")
+    lab = Lab(cfg, workspace=tmp_path / "ws", runs_dir=tmp_path / "runs", echo=False)
+    assert lab.preflight(["a"]) is False
+
+
+def test_local_agents_get_a_bigger_reply_budget(tmp_path):
+    cfg = tmp_path / "agents.toml"
+    cfg.write_text('[defaults]\nprovider = "ollama"\nmax_tokens = 2048\n'
+                   '[machine]\nlocal_model = "qwen3:4b"\nlocal_max_tokens = 4096\n'
+                   '[agents.local_one]\ntools = []\nsystem = "s"\n'
+                   '[agents.pinned]\nmax_tokens = 512\ntools = []\nsystem = "s"\n'
+                   '[agents.cloudy]\nprovider = "mock"\nmodel = "mock"\ntools = []\nsystem = "s"\n',
+                   encoding="utf-8")
+    lab = Lab(cfg, workspace=tmp_path / "ws", runs_dir=tmp_path / "runs", echo=False)
+    assert lab._max_tokens(lab.agents_cfg["local_one"]) == 4096   # thinking needs the room
+    assert lab._max_tokens(lab.agents_cfg["pinned"]) == 512       # explicit wins
+    assert lab._max_tokens(lab.agents_cfg["cloudy"]) == 2048      # cloud keeps the default
+
+
+def test_eval_can_redirect_tasks_to_another_agent(tmp_path):
+    """Same tasks, a differently-prompted agent, without editing the file or the baseline."""
+    from agentlab.evals import run_evals
+
+    tasks = tmp_path / "t.jsonl"
+    tasks.write_text(json.dumps({"id": "one", "agent": "coder", "task": "say hi", "checks": []}) + "\n",
+                     encoding="utf-8")
+    cfg = tmp_path / "agents.toml"
+    cfg.write_text('[defaults]\nprovider = "mock"\nmodel = "mock"\n'
+                   '[agents.coder]\ntools = []\nsystem = "cloud"\n'
+                   '[agents.coder_local]\ntools = []\nsystem = "local"\n', encoding="utf-8")
+
+    factory = lambda ws: Lab(cfg, workspace=ws, runs_dir=tmp_path / "runs", echo=False)
+    report = run_evals(tasks, factory, as_agent="coder_local")
+    assert [r["target"] for r in report["rows"]] == ["coder_local"]
+    assert [r["target"] for r in run_evals(tasks, factory)["rows"]] == ["coder"]
+
+
+# ----------------------------------------------------------------- code mode
+def test_code_mode_runs_many_tool_calls_in_one_round_trip(env):
+    """The point of Code Mode: five tool calls, one model turn, one deliberation."""
+    from agentlab.codemode import build_code_tool
+
+    ws, reg, tracer, _ = env
+    budget = Budget()
+    tool = build_code_tool(reg.subset(["list_files", "read_file", "write_file"]),
+                           PolicyGate(allow_all), "t", 1, budget, tracer)
+    out = tool.fn('for i in range(3):\n'
+                  '    write_file(f"f{i}.txt", f"line {i}")\n'
+                  'print(read_file("f2.txt"))\n')
+    assert "line 2" in out
+    assert (ws.root / "f0.txt").is_file() and (ws.root / "f2.txt").is_file()
+    assert budget.tool_calls == 4, "every call from inside the code is charged"
+
+
+def test_code_mode_still_obeys_the_policy_gate(env):
+    from agentlab.codemode import build_code_tool
+
+    ws, reg, tracer, _ = env
+    tool = build_code_tool(reg.subset(["write_file"]), PolicyGate(deny_all), "t", 1, Budget(), tracer)
+    out = tool.fn('write_file("x.txt", "nope")')
+    assert "Blocked" in out
+    assert not (ws.root / "x.txt").exists(), "a denied call must not have happened"
+
+
+def test_code_mode_api_lists_every_tool_with_its_signature(env):
+    from agentlab.codemode import python_api
+
+    _, reg, _, _ = env
+    api = python_api(reg.subset(["read_file", "write_file"]))
+    assert "def read_file(path: str) -> str:" in api
+    assert "def write_file(path: str, content: str) -> str:" in api
+
+
+def test_code_mode_reports_errors_instead_of_crashing_the_run(env):
+    from agentlab.codemode import build_code_tool
+
+    _, reg, tracer, _ = env
+    tool = build_code_tool(reg.subset(["read_file"]), PolicyGate(allow_all), "t", 1, Budget(), tracer)
+    assert "SyntaxError" in tool.fn("def (:")                 # will not compile
+    assert "NameError" in tool.fn("print(no_such_name)")       # compiles, fails at runtime
+    broken = tool.fn('print("got here")\nraise ValueError("boom")')
+    assert "got here" in broken and "ValueError" in broken, "keep output printed before the error"
+
+
+def test_code_mode_takes_the_worst_risk_of_the_tools_it_exposes(env):
+    from agentlab.codemode import build_code_tool
+
+    _, reg, tracer, _ = env
+    mk = lambda names: build_code_tool(reg.subset(names), PolicyGate(allow_all), "t", 1,
+                                       Budget(), tracer).risk
+    assert mk(["read_file", "list_files"]) == "read"
+    assert mk(["read_file", "write_file"]) == "write"
+    assert mk(["read_file", "run_python"]) == "execute"
+
+
+def test_an_agent_in_code_mode_gets_one_tool(tmp_path):
+    cfg = tmp_path / "agents.toml"
+    cfg.write_text('[defaults]\nprovider = "mock"\nmodel = "mock"\n'
+                   '[agents.plain]\ntools = ["read_file", "write_file"]\nsystem = "s"\n'
+                   '[agents.coded]\ntools = ["read_file", "write_file"]\ncode_mode = true\nsystem = "s"\n',
+                   encoding="utf-8")
+    lab = Lab(cfg, workspace=tmp_path / "ws", runs_dir=tmp_path / "runs", echo=False)
+    tracer = Tracer(tmp_path / "runs", echo=False)
+    plain = lab.build_agent("plain", Budget(), tracer)
+    coded = lab.build_agent("coded", Budget(), tracer)
+    assert sorted(plain.tools) == ["read_file", "write_file"]
+    assert list(coded.tools) == ["run_code"]
+    assert "def write_file(" in coded.tools["run_code"].description
+
+
+def test_an_empty_reply_is_not_done(env):
+    """A reasoning model can spend its whole budget thinking and say nothing.
+
+    coder_code did exactly this: 4,070 output tokens, no tool call, empty answer, reported
+    as 'done'. An eval would score it a pass with no work performed.
+    """
+    empty = LLMResponse(text="", stop_reason="end", thinking="I should call write_file. But first,")
+    empty.usage = Usage(input_tokens=468, output_tokens=4070)
+    agent = make_agent(env, [empty], ["write_file"], tier=1)
+    result = agent.run("write hello.py")
+
+    assert result.status == "no_answer"
+    assert "4070 tokens produced no tool call" in result.text
+    assert "But first," in result.text, "show the tail of its thinking, so the run is debuggable"
+
+
+def test_ollama_keeps_thinking_separate_from_the_answer(monkeypatch):
+    from agentlab.providers import OllamaProvider
+
+    monkeypatch.setattr(OllamaProvider, "_post", lambda self, payload: {
+        "message": {"content": "", "thinking": "weighing it up", "tool_calls": []},
+        "prompt_eval_count": 10, "eval_count": 900, "done_reason": "stop"})
+    resp = OllamaProvider("qwen3:4b", think=True).chat("s", [{"role": "user", "content": "hi"}], tools=[])
+    assert resp.text == "" and resp.thinking == "weighing it up"
+
+
+def test_ctrl_c_stops_the_whole_eval_not_just_one_task(tmp_path, monkeypatch):
+    """The agent catches KeyboardInterrupt to save the trace; the eval must not then continue."""
+    from agentlab import evals as evals_mod
+    from agentlab.agent import AgentResult
+
+    tasks = tmp_path / "t.jsonl"
+    tasks.write_text("\n".join(json.dumps({"id": f"t{i}", "agent": "a", "task": "go", "checks": []})
+                               for i in range(5)), encoding="utf-8")
+    cfg = tmp_path / "agents.toml"
+    cfg.write_text('[defaults]\nprovider = "mock"\nmodel = "mock"\n'
+                   '[agents.a]\ntools = []\nsystem = "s"\n', encoding="utf-8")
+
+    calls = []
+
+    def run_agent(self, name, task, **kw):
+        calls.append(task)
+        return AgentResult(name, "", "stopped" if len(calls) == 2 else "done", [])
+
+    monkeypatch.setattr(Lab, "run_agent", run_agent)
+    report = evals_mod.run_evals(tasks, lambda ws: Lab(cfg, workspace=ws, runs_dir=tmp_path / "r",
+                                                      echo=False))
+    assert len(calls) == 2, "must not start a third task after Ctrl-C"
+    assert report["summary"]["tasks"] == 2
+
+
+def test_temperature_reaches_ollama_so_evals_can_be_deterministic(tmp_path, monkeypatch):
+    """Default sampling made three of seven eval tasks flip between identical runs."""
+    from agentlab import sysguard
+    from agentlab.providers import OllamaProvider
+
+    monkeypatch.setattr(sysguard, "memory_info", lambda: sysguard.MemoryInfo(8.0, 16.0, 5.5, 6.0))
+    cfg = tmp_path / "agents.toml"
+    cfg.write_text('[defaults]\nprovider = "ollama"\n'
+                   '[machine]\nlocal_model = "qwen3:4b"\ntemperature = 0.0\n'
+                   '[agents.a]\ntools = []\nsystem = "s"\n'
+                   '[agents.hot]\ntemperature = 0.9\ntools = []\nsystem = "s"\n', encoding="utf-8")
+    lab = Lab(cfg, workspace=tmp_path / "ws", runs_dir=tmp_path / "runs", echo=False)
+    assert lab.provider_for(lab.agents_cfg["a"]).temperature == 0.0
+    assert lab.provider_for(lab.agents_cfg["hot"]).temperature == 0.9
+
+    sent = []
+    monkeypatch.setattr(OllamaProvider, "_post", lambda self, p: sent.append(p) or
+                        {"message": {"content": "x"}, "prompt_eval_count": 1, "eval_count": 1})
+    OllamaProvider("qwen3:4b", temperature=0.0).chat("s", [{"role": "user", "content": "hi"}], tools=[])
+    assert sent[0]["options"]["temperature"] == 0.0
+    sent.clear()
+    OllamaProvider("qwen3:4b").chat("s", [{"role": "user", "content": "hi"}], tools=[])
+    assert "temperature" not in sent[0]["options"], "unset means leave Ollama's default alone"
+
+
+def test_truncation_is_diagnosed_before_emptiness(env):
+    """A truncated reply with no content is a truncation, not a mystery.
+
+    Both conditions hold at once; the more specific one has to win or the report sends you
+    looking for the wrong fault.
+    """
+    cut = LLMResponse(text="", stop_reason="max_tokens", thinking="content = \"with open('squares.txt',")
+    agent = make_agent(env, [cut], ["write_file"], tier=1)
+    result = agent.run("write squares.py")
+    assert result.status == "truncated"
+    assert "in the middle of" in result.text and "squares.txt" in result.text
+
+
+def test_generated_code_writes_inside_the_workspace(env, tmp_path, monkeypatch):
+    """Plain file I/O in generated code must land in the workspace, not the project root.
+
+    run_python gets this from its subprocess cwd; exec() inherits AgentLab's own directory,
+    so `open("squares.txt", "w")` wrote next to agents.toml - outside the sandbox entirely.
+    """
+    import pathlib
+
+    from agentlab.codemode import build_code_tool
+
+    ws, reg, tracer, _ = env
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    monkeypatch.chdir(outside)
+
+    tool = build_code_tool(reg.subset(["read_file"]), PolicyGate(allow_all), "t", 1,
+                           Budget(), tracer, workspace=ws)
+    out = tool.fn('open("squares.txt", "w").write("100\\n")\nprint(read_file("squares.txt"))')
+
+    assert "100" in out
+    assert (ws.root / "squares.txt").is_file(), "must land in the workspace"
+    assert not (outside / "squares.txt").exists(), "must not escape to the working directory"
+    assert pathlib.Path.cwd() == outside, "and must put the working directory back"
+
+
+def test_tracing_survives_a_change_of_directory(tmp_path, monkeypatch):
+    """Code Mode runs generated code with the workspace as cwd.
+
+    A relative trace path meant the first event after a successful write_file raised
+    FileNotFoundError, which killed the agent's whole script - the file was written, the
+    record of it was not, and the run still reported 'done'.
+    """
+    monkeypatch.chdir(tmp_path)
+    tracer = Tracer("runs", echo=False)
+    (tmp_path / "elsewhere").mkdir()
+    monkeypatch.chdir(tmp_path / "elsewhere")
+
+    tracer.event("tool_call", "a", tool="write_file")          # must not raise
+    assert tracer.path.is_absolute()
+    assert "write_file" in tracer.path.read_text(encoding="utf-8")
+
+
+def test_a_broken_tracer_does_not_break_the_work(env, tmp_path):
+    from agentlab.codemode import build_code_tool
+
+    ws, reg, _, _ = env
+
+    class Broken:
+        def event(self, *a, **k):
+            raise OSError("disk full")
+
+    tool = build_code_tool(reg.subset(["write_file"]), PolicyGate(allow_all), "t", 1,
+                           Budget(), Broken(), workspace=ws)
+    out = tool.fn('write_file("kept.txt", "data")\nprint("finished")')
+    assert "finished" in out
+    assert (ws.root / "kept.txt").read_text(encoding="utf-8") == "data"
+
+
+def test_code_mode_gets_call_limits_that_fit_the_mode(tmp_path):
+    """One script making forty gated calls is normal work, not a runaway.
+
+    twenty-files is 20 write_file + 20 run_python inside one step, which tripped a 30-call
+    total sized for one-call-per-step. The per-step cap is what should catch a loop.
+    """
+    cfg = tmp_path / "agents.toml"
+    # [defaults] carries a tool-mode ceiling, exactly as the real agents.toml does - this is
+    # what silently capped code-mode agents at 30.
+    cfg.write_text('[defaults]\nprovider = "mock"\nmodel = "mock"\nmax_tool_calls = 30\n'
+                   '[agents.plain]\ntools = []\nsystem = "s"\n'
+                   '[agents.coded]\ncode_mode = true\ntools = []\nsystem = "s"\n'
+                   '[agents.pinned]\ncode_mode = true\nmax_tool_calls = 12\n'
+                   'max_calls_per_step = 5\ntools = []\nsystem = "s"\n', encoding="utf-8")
+    lab = Lab(cfg, workspace=tmp_path / "ws", runs_dir=tmp_path / "runs", echo=False)
+
+    plain = lab.budget_for(lab.agents_cfg["plain"])
+    assert (plain.max_tool_calls, plain.max_calls_per_step) == (30, None)
+
+    coded = lab.budget_for(lab.agents_cfg["coded"])
+    assert coded.max_tool_calls == 300 and coded.max_calls_per_step == 100
+
+    pinned = lab.budget_for(lab.agents_cfg["pinned"])
+    assert (pinned.max_tool_calls, pinned.max_calls_per_step) == (12, 5)
+
+
+def test_the_per_step_cap_catches_a_runaway_loop():
+    b = Budget(max_tool_calls=300, max_calls_per_step=5)
+    b.start_step()
+    for _ in range(4):
+        b.charge(tool_calls=1)
+        b.check()
+    b.charge(tool_calls=1)
+    with pytest.raises(BudgetExceeded, match="per-step"):
+        b.check()
+
+
+def test_the_per_step_count_resets_each_turn():
+    b = Budget(max_tool_calls=300, max_calls_per_step=5)
+    for _ in range(10):          # ten steps of four calls each: fine
+        b.start_step()
+        for _ in range(4):
+            b.charge(tool_calls=1)
+        b.check()
+    assert b.tool_calls == 40 and b.step_tool_calls == 4
+
+
+def test_a_deliberately_raised_default_still_applies_to_code_mode(tmp_path):
+    cfg = tmp_path / "agents.toml"
+    cfg.write_text('[defaults]\nprovider = "mock"\nmodel = "mock"\nmax_tool_calls = 500\n'
+                   '[agents.coded]\ncode_mode = true\ntools = []\nsystem = "s"\n', encoding="utf-8")
+    lab = Lab(cfg, workspace=tmp_path / "ws", runs_dir=tmp_path / "runs", echo=False)
+    assert lab.budget_for(lab.agents_cfg["coded"]).max_tool_calls == 500
+
+
+# ----------------------------------------------------------------- context pruning
+def _history(turns: int) -> list:
+    """task, then `turns` of (assistant asks for a tool, tool answers)."""
+    msgs = [{"role": "user", "content": "do the thing"}]
+    for i in range(turns):
+        msgs.append({"role": "assistant", "content": f"step {i}", "tool_calls": []})
+        msgs.append({"role": "tool", "tool_call_id": str(i), "name": "read_file",
+                     "content": f"output {i}", "is_error": False})
+    return msgs
+
+
+def test_pruning_is_off_unless_asked_for(env):
+    agent = make_agent(env, [], ["read_file"], tier=1)
+    msgs = _history(10)
+    assert agent._pruned(msgs) is msgs, "default must change nothing at all"
+
+
+def test_pruning_masks_only_older_tool_output(env):
+    agent = make_agent(env, [], ["read_file"], tier=1)
+    agent.keep_last = 2
+    out = agent._pruned(_history(5))
+
+    assert len(out) == 11, "message count and order must not change"
+    assert out[0]["content"] == "do the thing", "the task is never masked"
+    assert all(m["content"].startswith("step") for m in out if m["role"] == "assistant")
+    kept = [m["content"] for m in out if m["role"] == "tool"]
+    assert kept == [Agent.MASK, Agent.MASK, Agent.MASK, "output 3", "output 4"]
+
+
+def test_pruning_always_keeps_errors(env):
+    agent = make_agent(env, [], ["read_file"], tier=1)
+    agent.keep_last = 1
+    msgs = _history(4)
+    msgs[2]["is_error"] = True
+    msgs[2]["content"] = "Error: FileNotFoundError"
+    out = agent._pruned(msgs)
+    assert "Error: FileNotFoundError" in [m["content"] for m in out], \
+        "an agent that cannot see its failures repeats them"
+
+
+def test_pruning_does_nothing_until_there_is_history_to_prune(env):
+    agent = make_agent(env, [], ["read_file"], tier=1)
+    agent.keep_last = 5
+    msgs = _history(3)
+    assert agent._pruned(msgs) is msgs
+
+
+def test_the_pruned_history_is_what_actually_gets_sent(env):
+    """Masking the copy and sending the original would be a no-op that looks like it works."""
+    seen = []
+    agent = make_agent(env, [LLMResponse(text="done", stop_reason="end")], ["read_file"], tier=1)
+    agent.keep_last = 1
+    original = agent.provider.chat
+    agent.provider.chat = lambda system, messages, tools, **kw: (
+        seen.append([m.get("content") for m in messages]) or original(system, messages, tools, **kw))
+    agent.run("go")
+    assert seen and seen[0] == ["go"]

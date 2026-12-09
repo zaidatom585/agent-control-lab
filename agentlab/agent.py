@@ -35,7 +35,7 @@ class AgentResult:
 class Agent:
     def __init__(self, name: str, provider: Provider, system: str, tools: list[Tool], tier: int,
                  policy: PolicyGate, budget: Budget, tracer: Tracer, max_tokens: int = 2048,
-                 guard: CostGuard | None = None):
+                 guard: CostGuard | None = None, keep_last: int | None = None):
         self.name = name
         self.provider = provider
         self.system = f"{system.strip()}\n\n{SAFETY_NOTE}"
@@ -46,6 +46,7 @@ class Agent:
         self.tracer = tracer
         self.max_tokens = max_tokens
         self.guard = guard
+        self.keep_last = keep_last
 
     def run(self, task: str) -> AgentResult:
         messages: list[Message] = [{"role": "user", "content": task}]
@@ -55,12 +56,14 @@ class Agent:
                           tools=list(self.tools))
         try:
             while True:
+                self.budget.start_step()   # per-step tool-call count starts fresh
                 self.budget.check()
+                sent = self._pruned(messages)
                 if self.guard:
-                    self.guard.before_call(self.name, self.provider.model, self.system, messages, specs,
+                    self.guard.before_call(self.name, self.provider.model, self.system, sent, specs,
                                            self.max_tokens)
                 t0 = time.monotonic()
-                resp = self.provider.chat(self.system, messages, specs, max_tokens=self.max_tokens)
+                resp = self.provider.chat(self.system, sent, specs, max_tokens=self.max_tokens)
                 cost = cost_usd(resp.model or self.provider.model, resp.usage)
                 self.budget.charge(steps=1, cost=cost)
                 if self.guard:
@@ -74,7 +77,25 @@ class Agent:
                     last_text = resp.text
                 messages.append({"role": "assistant", "content": resp.text, "tool_calls": resp.tool_calls})
                 if not resp.tool_calls:
-                    break
+                    # A reply cut off at the token ceiling is not an answer. Small local models
+                    # reason in plain text and can burn the whole allowance before calling a tool;
+                    # reporting that as "done" puts a lie in the trace and scores as a pass in evals.
+                    if resp.stop_reason == "max_tokens":
+                        status = "truncated"
+                        tail = (resp.text or resp.thinking).strip()[-300:]
+                        last_text = (f"[Stopped: the reply hit the {self.max_tokens}-token limit "
+                                     f"without calling a tool]"
+                                     + (f"\n\nIt was in the middle of: ...{tail}" if tail else ""))
+                        break
+                    if not resp.text:
+                        # No tool call and nothing said. A reasoning model can spend its whole
+                        # budget thinking and return an empty answer; calling that "done" is
+                        # the same lie as calling a truncated reply "done".
+                        status = "no_answer"
+                        tail = resp.thinking.strip()[-400:]
+                        last_text = (f"[Stopped: {resp.usage.output_tokens} tokens produced no tool call "
+                                     f"and no answer]" + (f"\n\nIts last thoughts: ...{tail}" if tail else ""))
+                    break   # nothing more to do: the model answered, or stopped without answering
                 for tc in resp.tool_calls:
                     messages.append(self._run_tool(tc))
         except BudgetExceeded as e:
@@ -96,6 +117,33 @@ class Agent:
         self.tracer.event("run_end", self.name, status=status, budget=self.budget.summary(),
                           answer=truncate(last_text, 4000))
         return AgentResult(self.name, last_text, status, messages)
+
+    MASK = "[earlier output removed to save context]"
+
+    def _pruned(self, messages: list[Message]) -> list[Message]:
+        """Mask tool output older than the last `keep_last` model turns.
+
+        Old tool output is mostly noise by the time it is several steps old, and carrying it
+        costs tokens on every subsequent call. Reported results: pruning to the last few
+        exchanges cut tokens ~64% and *improved* task performance.
+
+        Two deliberate limits:
+
+        - Content is masked, never removed. A tool result whose tool_call is still in the
+          history cannot be deleted without breaking the provider's message contract, and
+          masking is reported to work as well as summarising at none of the cost.
+        - Errors are always kept. An agent that cannot see its own failures repeats them;
+          keeping mistakes in context is what lets it correct course.
+        """
+        if not self.keep_last:
+            return messages
+        turns = [i for i, m in enumerate(messages) if m.get("role") == "assistant"]
+        if len(turns) <= self.keep_last:
+            return messages
+        cutoff = turns[-self.keep_last]
+        return [m if (i >= cutoff or m.get("role") != "tool" or m.get("is_error"))
+                else {**m, "content": self.MASK}
+                for i, m in enumerate(messages)]
 
     def _run_tool(self, tc) -> Message:
         tool = self.tools.get(tc.name)

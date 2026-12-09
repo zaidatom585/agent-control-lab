@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import sys
+import time
 
 from .evals import print_report, run_evals
 from .lab import Lab, Overrides, load_dotenv
@@ -19,9 +20,11 @@ def _lab(args, workspace=None, unattended=False) -> Lab:
     elif args.local:
         overrides = Overrides(provider="ollama", model=args.model)  # model None = [machine].local_model
     else:
-        # Defaults can come from .env: AGENTLAB_PROVIDER=gemini, AGENTLAB_MODEL=gemini-...
-        overrides = Overrides(provider=args.provider or os.environ.get("AGENTLAB_PROVIDER") or None,
-                              model=args.model or os.environ.get("AGENTLAB_MODEL") or None)
+        # Only real flags go here. Overrides is the top precedence layer, so folding .env into it
+        # would let a global default beat an agent's own provider (which is how coder_local
+        # silently ran on Gemini). Lab reads AGENTLAB_PROVIDER / AGENTLAB_MODEL at the .env layer,
+        # below the agent's config, which is where they belong.
+        overrides = Overrides(provider=args.provider or None, model=args.model or None)
     if unattended:
         tool_approver = allow_all if args.approve_tools else deny_all
         spend_approver = (lambda q: True) if args.approve_spend else (lambda q: False)
@@ -32,7 +35,8 @@ def _lab(args, workspace=None, unattended=False) -> Lab:
     if spend_approver is not None:
         kwargs["spend_approver"] = spend_approver
     return Lab(args.config, workspace=workspace, approver=tool_approver, overrides=overrides,
-               allow_expensive=args.allow_expensive, echo=not args.quiet, **kwargs)
+               allow_expensive=args.allow_expensive, keep_last=args.keep_last,
+                   echo=not args.quiet, **kwargs)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -53,6 +57,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--allow-expensive", action="store_true", help="permit models on the expensive list")
     p.add_argument("--approve-tools", action="store_true", help="auto-approve tool calls that would ask (careful)")
     p.add_argument("--approve-spend", action="store_true", help="auto-approve cost-guard prompts (caps still apply)")
+    p.add_argument("--keep-last", type=int, metavar="N",
+                   help="mask tool output older than the last N model turns (errors are kept)")
     p.add_argument("--quiet", action="store_true")
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -65,8 +71,10 @@ def main(argv: list[str] | None = None) -> int:
     e = sub.add_parser("eval", help="run an evaluation task file")
     e.add_argument("file")
     e.add_argument("--agent", help="only tasks for this agent")
+    e.add_argument("--as-agent", help="run every task on this agent instead of the one in the file")
     e.add_argument("--pause", type=float, default=5.0,
                    help="seconds to wait between tasks (default 5; free tiers limit requests per minute)")
+    sub.add_parser("unload", help="free the GPU: drop every model Ollama is holding in memory")
     sub.add_parser("cost", help="spending so far (traces + ledger)")
     sub.add_parser("agents", help="list agents, teams and tools")
     sub.add_parser("doctor", help="check this machine: RAM, GPU, Ollama, API key")
@@ -80,8 +88,21 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if res.status == "done" else 1
     if args.cmd == "eval":
         report = run_evals(args.file, lambda ws: _lab(args, workspace=ws, unattended=True), args.agent,
-                           pause_seconds=args.pause)
+                           pause_seconds=args.pause, as_agent=args.as_agent)
         print_report(report)
+        return 0
+    if args.cmd == "unload":
+        from .providers import ollama_unload_all
+        from .sysguard import memory_info
+        before = memory_info().vram_free_gb
+        dropped = ollama_unload_all()
+        if not dropped:
+            print("Nothing loaded (or Ollama isn't running).")
+            return 0
+        time.sleep(2)  # the driver takes a moment to hand the memory back
+        after = memory_info().vram_free_gb
+        freed = "" if None in (before, after) else f"; GPU free {before:.1f} -> {after:.1f} GB"
+        print(f"Unloaded: {', '.join(dropped)}{freed}")
         return 0
     if args.cmd == "cost":
         lab = Lab(args.config, echo=False)

@@ -1,4 +1,4 @@
-# AgentLab configuration. Every agent and team is defined here; no code changes needed.
+﻿# AgentLab configuration. Every agent and team is defined here; no code changes needed.
 
 [defaults]
 provider = "gemini"          # anthropic | openai | gemini | ollama | mock  (.env AGENTLAB_PROVIDER overrides)
@@ -53,7 +53,8 @@ max_delay_seconds = 60
 local_model = "qwen3:4b"        # ~3.5 GB: tool calling, fits the RTX 2060 with room for an 8K context
 num_ctx = 8192                  # context window for local models; 16384 needs ~1 GB more VRAM
 keep_alive = "5m"               # unload the model 5 minutes after the last call, freeing GPU and RAM
-think = false                   # Qwen3 thinking mode off: faster and fewer tokens on a laptop GPU
+think = true                    # Qwen3 thinking mode: keeps reasoning out of the answer
+temperature = 0.0
 min_free_ram_gb = 4             # warn before loading a local model with less free RAM than this
 local_max_seconds = 900         # local runs are slower; per-run time limit for them
 max_parallel = 2                # cloud workers running at once in a team (local teams always run 1)
@@ -132,10 +133,12 @@ model = "qwen3:4b"
 tools = ["list_files", "read_file", "write_file", "run_python"]
 tier = 1
 max_steps = 12
-system = """You are a pragmatic Python developer. Write small, readable scripts in the workspace,
-run them to check they work, and fix errors. Standard library only. Use one tool at a time.
-When a task repeats the same action many times, write one script that does it in a loop.
-Finish with a short summary of what you built and how to run it."""
+max_tokens = 4096
+system = """You are a Python developer. Call a tool immediately - do not explain your plan,
+do not discuss how to format arguments, do not write the tool call as text.
+One tool per turn. After write_file, call run_python to check it works.
+Standard library only. When a task repeats an action many times, write one script with a loop.
+Only once everything runs, reply with one sentence saying what you built."""
 
 [agents.researcher_local]
 provider = "ollama"
@@ -156,6 +159,20 @@ answer the task, and save short notes with source URLs to notes/<topic>.md. Say 
 # ---------------------------------------------------------------------------
 # Teams (orchestrator-workers). The whole team shares one budget.
 # ---------------------------------------------------------------------------
+[agents.coder_code]
+provider = "ollama"
+model = "qwen3:4b"
+code_mode = true
+tools = ["list_files", "read_file", "write_file", "run_python"]
+tier = 1
+max_steps = 12
+max_tokens = 4096
+system = """You are a Python developer. Call run_code immediately with a complete script.
+Do not explain your plan first. Do the whole task in one script where you can.
+The tool functions are already defined - never import or redefine them.
+print() what you need to check, then fix and re-run if something is wrong.
+When everything works, reply with one sentence saying what you built."""
+
 [teams.research_team]
 lead = "lead"
 workers = ["researcher", "writer"]
@@ -171,6 +188,9 @@ max_steps = 40
 max_tool_calls = 80
 max_cost_usd = 1.00
 max_seconds = 900
+
+
+
 
 
 

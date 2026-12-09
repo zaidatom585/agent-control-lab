@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Any, Callable
 
 # What each autonomy tier does with each risk level: "auto", "ask" or "block".
 TIER_RULES: dict[int, dict[str, str]] = {
@@ -69,10 +69,12 @@ class Budget:
     """Shared, thread-safe limits. One Budget can be shared by a whole team."""
     max_steps: int = 15
     max_tool_calls: int = 30
+    max_calls_per_step: int | None = None   # None = no per-step cap
     max_cost_usd: float = 0.25
     max_seconds: float = 300
     steps: int = 0
     tool_calls: int = 0
+    step_tool_calls: int = 0
     cost_usd: float = 0.0
     started: float = field(default_factory=time.monotonic)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
@@ -81,7 +83,18 @@ class Budget:
         with self._lock:
             self.steps += steps
             self.tool_calls += tool_calls
+            self.step_tool_calls += tool_calls
             self.cost_usd += cost
+
+    def start_step(self) -> None:
+        """Begin a turn. Resets the per-step tool-call count.
+
+        In Code Mode a single step can make dozens of calls - a loop writing twenty files is
+        twenty gated writes - so a total cap sized for one-call-per-step stops honest work.
+        The per-step cap is what actually catches a runaway loop.
+        """
+        with self._lock:
+            self.step_tool_calls = 0
 
     def check(self) -> None:
         with self._lock:
@@ -89,6 +102,9 @@ class Budget:
                 raise BudgetExceeded(f"step limit {self.max_steps} reached")
             if self.tool_calls >= self.max_tool_calls:
                 raise BudgetExceeded(f"tool-call limit {self.max_tool_calls} reached")
+            if self.max_calls_per_step is not None and self.step_tool_calls >= self.max_calls_per_step:
+                raise BudgetExceeded(f"per-step tool-call limit {self.max_calls_per_step} reached "
+                                     f"(a runaway loop in generated code?)")
             if self.cost_usd >= self.max_cost_usd:
                 raise BudgetExceeded(f"cost limit ${self.max_cost_usd:.2f} reached (${self.cost_usd:.4f})")
             if time.monotonic() - self.started >= self.max_seconds:
@@ -97,3 +113,27 @@ class Budget:
     def summary(self) -> dict:
         return {"steps": self.steps, "tool_calls": self.tool_calls, "cost_usd": round(self.cost_usd, 6),
                 "seconds": round(time.monotonic() - self.started, 2)}
+
+
+class LinkedBudget(Budget):
+    """A worker's own budget that also draws from the team's shared pool.
+
+    Without this, one wandering worker can spend the whole team's allowance (we watched a
+    reviewer use 26 of 27 tool calls). The worker stops at whichever limit it reaches first:
+    its own, or the team's.
+    """
+
+    def __init__(self, parent: Budget, **limits: Any):
+        super().__init__(**limits)
+        self.parent = parent
+
+    def charge(self, **kwargs: Any) -> None:
+        super().charge(**kwargs)
+        self.parent.charge(**kwargs)
+
+    def check(self) -> None:
+        try:
+            super().check()
+        except BudgetExceeded as e:
+            raise BudgetExceeded(f"worker limit: {e}") from None
+        self.parent.check()

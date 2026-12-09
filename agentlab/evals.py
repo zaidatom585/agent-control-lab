@@ -32,17 +32,24 @@ def _check(lab: Lab, answer: str, check: dict[str, Any]) -> bool:
 
 
 def run_evals(task_file: str | Path, lab_factory, only_agent: str | None = None,
-              pause_seconds: float = 0.0) -> dict[str, Any]:
+              pause_seconds: float = 0.0, as_agent: str | None = None) -> dict[str, Any]:
     """lab_factory(workspace_path) -> Lab. Each task gets a fresh, empty workspace.
 
     pause_seconds waits between tasks: free API tiers limit requests per minute, and a
-    batch of tasks back to back is exactly what trips those limits."""
+    batch of tasks back to back is exactly what trips those limits.
+
+    as_agent runs every task on one agent instead of the one named in the file, so the same
+    tasks can be put to a differently-prompted agent without editing the task file or
+    disturbing a baseline already recorded against the original."""
     tasks = [json.loads(l) for l in Path(task_file).read_text(encoding="utf-8").splitlines() if l.strip()]
     stamp = time.strftime("%Y%m%d-%H%M%S")
     rows = []
     for i, t in enumerate(tasks):
         if only_agent and t.get("agent") != only_agent:
             continue
+        if as_agent:
+            t = {**t, "agent": as_agent}
+            t.pop("team", None)
         if i and pause_seconds:
             time.sleep(pause_seconds)
         ws = Path("eval_workspaces") / stamp / t["id"]
@@ -59,6 +66,11 @@ def run_evals(task_file: str | Path, lab_factory, only_agent: str | None = None,
                      "status": result.status, "cost_usd": round(lab.guard.spent_today() - before, 6),
                      "seconds": round(seconds, 1), "steps": steps,
                      "note": "" if result.status == "done" else result.text.strip().split("\n")[-1][:90]})
+        if result.status == "stopped":
+            # Ctrl-C. The agent catches it so the trace is still written, which means the eval
+            # would otherwise carry on to the next task - eight tasks, eight interrupts.
+            print(f"\nStopped by you after {len(rows)} of {len(tasks)} tasks.")
+            break
     n = len(rows) or 1
     summary = {"tasks": len(rows), "pass_rate": round(sum(r["passed"] for r in rows) / n, 3),
                "total_cost_usd": round(sum(r["cost_usd"] for r in rows), 6),
