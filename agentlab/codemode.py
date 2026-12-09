@@ -20,6 +20,7 @@ implementation runs each snippet in a throwaway isolate, which is the real answe
 
 from __future__ import annotations
 
+import builtins as _builtins
 import contextlib
 import inspect
 import io
@@ -109,13 +110,38 @@ def build_code_tool(tools: list[Tool], policy: PolicyGate, agent: str, tier: int
         call.__doc__ = tool.description
         return call
 
+    def gated_open(file: Any, mode: str = "r", *args: Any, **kwargs: Any):
+        """`open` for generated code: same behaviour, but the gate sees it.
+
+        Code Mode offered gated functions and the model used plain `open()` instead - on the
+        heavy eval the gate saw one approved run_code covering a thousand rows and three files
+        written. Offering a safe path is not the same as requiring one. This routes file I/O
+        through the same tier check, budget and trace as any tool, and confines it to the
+        workspace, while staying a normal file object so csv, json and the rest still work.
+        """
+        risk = "read" if mode[:1] == "r" and "+" not in mode else "write"
+        budget.check()
+        decision = policy.check(agent, tier, allowlist + ["open"], "open", risk,
+                                {"path": str(file), "mode": mode})
+        budget.charge(tool_calls=1)
+        trace(tool="open", risk=risk, args={"path": str(file), "mode": mode},
+              decision=decision.how, is_error=not decision.allowed,
+              result="" if decision.allowed else decision.reason)
+        if not decision.allowed:
+            raise PermissionError(f"open({file!r}, {mode!r}) not allowed: {decision.reason}")
+        target = workspace.resolve(str(file)) if workspace is not None else file
+        return _builtins.open(target, mode, *args, **kwargs)
+
+    safe_builtins = dict(vars(_builtins))
+    safe_builtins["open"] = gated_open
     namespace_template = {t.name: gated(t) for t in tools}
     api = python_api(tools)
     worst = max((RISK_ORDER.index(t.risk) for t in tools), default=2)
 
     def run_code(code: str) -> str:
         out = io.StringIO()
-        env: dict[str, Any] = {"__name__": "__agent__", **namespace_template}
+        env: dict[str, Any] = {"__name__": "__agent__", "__builtins__": safe_builtins,
+                               **namespace_template}
         try:
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out), _in(root):
                 exec(code, env)  # noqa: S102 - documented above; same privileges as run_python

@@ -1192,3 +1192,66 @@ def test_the_pruned_history_is_what_actually_gets_sent(env):
         seen.append([m.get("content") for m in messages]) or original(system, messages, tools, **kw))
     agent.run("go")
     assert seen and seen[0] == ["go"]
+
+
+def test_plain_open_in_generated_code_goes_through_the_gate(env):
+    """Offering a safe path is not requiring one.
+
+    On the heavy eval the model wrote 1,000 rows and three files with `open()`, and the gate
+    saw a single approved run_code. Now every file access is checked, charged and traced.
+    """
+    from agentlab.codemode import build_code_tool
+
+    ws, reg, tracer, _ = env
+    budget = Budget()
+    tool = build_code_tool(reg.subset(["read_file"]), PolicyGate(allow_all), "t", 1,
+                           budget, tracer, workspace=ws)
+    out = tool.fn('with open("out.txt", "w") as f:\n'
+                  '    f.write("100\\n")\n'
+                  'print(open("out.txt").read())')
+
+    assert "100" in out
+    assert (ws.root / "out.txt").is_file()
+    assert budget.tool_calls == 2, "the write and the read are both gated"
+
+
+def test_a_denied_gate_stops_plain_file_writes(env):
+    from agentlab.codemode import build_code_tool
+
+    ws, reg, tracer, _ = env
+    tool = build_code_tool(reg.subset(["read_file"]), PolicyGate(deny_all), "t", 1,
+                           Budget(), tracer, workspace=ws)
+    out = tool.fn('open("sneaky.txt", "w").write("data")')
+    assert "Blocked" in out or "not allowed" in out
+    assert not (ws.root / "sneaky.txt").exists()
+
+
+def test_generated_code_cannot_open_outside_the_workspace(env, tmp_path):
+    from agentlab.codemode import build_code_tool
+
+    ws, reg, tracer, _ = env
+    target = tmp_path / "secret.txt"
+    target.write_text("private", encoding="utf-8")
+    tool = build_code_tool(reg.subset(["read_file"]), PolicyGate(allow_all), "t", 1,
+                           Budget(), tracer, workspace=ws)
+    out = tool.fn(f'print(open({str(target)!r}).read())')
+    assert "private" not in out
+    assert "outside the workspace" in out or "Error" in out
+
+
+def test_the_rest_of_the_builtins_still_work(env):
+    """A shimmed open must not break the standard library the code relies on."""
+    from agentlab.codemode import build_code_tool
+
+    ws, reg, tracer, _ = env
+    tool = build_code_tool(reg.subset(["read_file"]), PolicyGate(allow_all), "t", 1,
+                           Budget(), tracer, workspace=ws)
+    out = tool.fn('import csv, json\n'
+                  'with open("d.csv", "w", newline="") as f:\n'
+                  '    csv.writer(f).writerows([["a", "1"], ["b", "2"]])\n'
+                  'with open("d.csv") as f:\n'
+                  '    rows = list(csv.reader(f))\n'
+                  'print(json.dumps(rows))\n'
+                  'print(len(range(3)), sorted([3, 1, 2]))')
+    assert '[["a", "1"], ["b", "2"]]' in out
+    assert "3 [1, 2, 3]" in out

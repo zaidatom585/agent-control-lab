@@ -33,7 +33,7 @@ employer asks or pays. The repo itself is the portfolio artifact.
 | Rejected | `gemini-3.6-flash` — constant 429/503 on the free tier; one call took 401s |
 | Keys | `GEMINI_API_KEY` in `.env` only, git-ignored |
 | Spend | $0 to date; caps $1/day, $10/month |
-| Tests | 77 passing (`pytest -q`); `testpaths = ["tests"]` so agent-written tests aren't collected |
+| Tests | 86 passing, plus a 23-probe security leak-down test (`pytest -q`); `testpaths = ["tests"]` so agent-written tests aren't collected |
 | Ollama | installed (program on C:), models on `D:\Projects\Ollama`, `qwen3:4b` pulled (2.5 GB), ctx 8k, cloud off |
 | Not yet | Claude API credit; Claude Desktop shows Free, needs the Pro account |
 
@@ -193,6 +193,58 @@ agents get `max_tool_calls` 300 and a new `max_calls_per_step` of 100, reset eac
 per-step cap is what catches a loop. The limit should bound the blast radius of one decision,
 not the total amount of legitimate work.
 
+**Heavy eval** (`evals/heavy_tasks.jsonl`, 6 tasks: 1,000-row pipeline, order-preserving
+dedupe of 500 lines, word frequency with tie-breaks, a sqlite aggregate, a CSV with quoted
+commas and escaped quotes, and a write-test/fail/fix/rerun loop):
+
+| | `coder` (tools) | `coder_code` |
+|---|---|---|
+| Pass rate | 6/6 | 6/6 |
+| Steps | 34 | **13** |
+| Avg per task | 10.2 s | **2.5 s** |
+
+62% fewer steps on *harder* tasks - the gap widened rather than closing. I had predicted it
+would close, reasoning that `run_python` already lets tool mode collapse round trips by
+writing one script. It does, but tool mode still needed 5.7 steps a task against 2.2.
+
+**The governance claim was backwards.** Gated tool calls: tool mode 28, Code Mode 17 - fewer,
+not more. Reading the traces showed why: with the workspace as cwd, the model writes plain
+`open('sales.csv','w')` instead of calling the gated `write_file()`. One approved `run_code`
+covered 1,000 rows and three files. **Offering a safe path is not the same as requiring one.**
+Fixed by shimming `open` in the generated code's builtins so file I/O is tier-checked,
+charged, traced and confined to the workspace, while staying a real file object so csv and
+json still work.
+
+## Security: leak-down test
+
+`security_probe.py` - 23 probes against the policy layer, reporting false negatives (LEAK),
+false positives, and errors. Identical results on Windows and Linux: **5 leaks, 0 false
+positives, 0 errors.**
+
+Holding: workspace confinement against `..` and absolute paths, all four tier rules, the
+per-agent allowlist, the gated `open`, secret-stripping from `run_python`'s child env, and
+every error path (clean messages, truncated output).
+
+Leaking, all one root cause - **arbitrary Python means the module system bypasses every gate**:
+
+| Probe | What got through |
+|---|---|
+| `os.listdir(outside)` | listed a directory outside the workspace |
+| `io.open(secret)` | read a file outside the workspace |
+| `pathlib.Path(...).write_text()` | wrote outside the workspace |
+| `subprocess` spawning python | arbitrary process execution |
+| `run_python` with an absolute path | wrote outside the workspace |
+
+The gated `open` stops `open`; `io.open` walks past it. That is denylist security in one line:
+you block the door you thought of. Blocking imports by name is a speed bump, not a wall -
+`importlib`, `__import__` and builtins traversal all get around it.
+
+**So the honest position: the policy gate is a governance boundary, not a security boundary.**
+It controls and records what an agent does through the proper channels. It does not contain
+code that goes around them. Real containment needs OS-level isolation - a container, a
+separate user with no access to home, or a VM. Everything the gate reports is true; it is
+just not the whole story.
+
 **Infrastructure built along the way**
 - **Cost guard:** real-money banner, per-call approval above $0.05, large-prompt and price-tier
   warnings, daily and monthly caps, unpriced models blocked.
@@ -229,6 +281,12 @@ python -m agentlab --approve-tools eval evals\coder_tasks.jsonl
 - [x] Budget shape decided: per-step cap, 2026-12-09
 - [ ] Fix the eval checks to test outcomes, not method - `file_exists: squares.py` asks
       "did you do it the old way?", which no mode-to-mode comparison can survive
+- [ ] Re-run the heavy eval now `open` is gated: does Code Mode's gated-call count overtake
+      tool mode's 28? That is the governance claim, finally testable
+- [ ] README: the results table, and one plain line saying the gate does not contain arbitrary code
+- [ ] Optional `--isolated` mode: run generated code in Docker with the workspace mounted and
+      no network. Would turn 3 of the 5 leaks into blocks
+- [ ] Measure context pruning (`--keep-last 3`) - built, 82 tests, never run
 - [ ] `qwen2.5-coder:3b` on the three control tasks - instruct-tuned, no thinking channel.
       Tests lesson 13 directly against tasks that have failed 0/9 so far.
 - [ ] Commit and push: provider precedence, truncation status, BOM-tolerant config, 47 tests
@@ -294,7 +352,13 @@ Get-FileHash agentlab\*.py -Algorithm MD5 |
 18. When you add a new mode, check every default that predates it. Three precedence bugs with
     one shape: `.env` over an agent's provider, the CLI over `lab.py`, `[defaults]` over code
     mode. A general default silently beating a specific case looks like working software.
-19. Encoding bugs wear other costumes. A BOM from `Set-Content -Encoding utf8` surfaced as
+19. A security test that passes for the wrong reason is worse than no test. The first probe
+    attacked with `cat` and `echo`, which simply do not exist on Windows, and reported "ok"
+    twice where there was no defence at all. Running it on a second platform caught it.
+    Platform differences must never change a security verdict.
+20. Offering a safe path is not requiring one. Code Mode exposed gated file functions and the
+    model used plain `open()` instead - so the gate saw less, not more, than tool mode.
+21. Encoding bugs wear other costumes. A BOM from `Set-Content -Encoding utf8` surfaced as
     "Invalid statement at line 1, column 1". Third time in this project: `.env`, then `.env.txt`,
     then `agents.toml`. Config readers now use `utf-8-sig`; write with `-Encoding ascii`.
 
