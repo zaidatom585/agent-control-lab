@@ -22,7 +22,7 @@ from .pricing import PRICES, Price
 from .providers import (Provider, RetryingProvider, _same_model, make_provider,
                         ollama_loaded_models, ollama_unload_others)
 from .sysguard import check_local_model, wait_for_free_vram
-from .tools import Workspace, build_default_registry
+from .tools import Tool, Workspace, build_default_registry
 from .tracing import Tracer
 from .workflows import LLM
 
@@ -55,7 +55,7 @@ class Lab:
     def __init__(self, config_path: str | Path = "agents.toml", workspace: str | Path | None = None,
                  runs_dir: str | Path = "runs", approver: Approver = cli_approver,
                  spend_approver: SpendApprover = cli_spend_approver, overrides: Overrides | None = None,
-                 allow_expensive: bool = False, keep_last: int | None = None, echo: bool = True):
+                 allow_expensive: bool = False, keep_last: int | None = None, mode: str | None = None, echo: bool = True):
         self.config_path = Path(config_path)
         # Notepad and PowerShell's Set-Content -Encoding utf8 (Windows PowerShell 5.1) both write a
         # byte-order mark. tomllib reads it as a stray character and fails at line 1, column 1 with
@@ -73,8 +73,23 @@ class Lab:
         self.defaults = self.cfg.get("defaults", {})
         # Extra prices from agents.toml, e.g. free-tier models: [prices] "model-name" = [0.0, 0.0]
         for model, rates in self.cfg.get("prices", {}).items():
-            PRICES[model] = Price(float(rates[0]), float(rates[1]))
-        self.agents_cfg: dict[str, dict[str, Any]] = self.cfg.get("agents", {})
+            # [prices] "model" = [input, output], per million tokens. A table instead of a
+            # list used to fail with KeyError: 0, which says nothing about what is wrong.
+            try:
+                PRICES[model] = Price(float(rates[0]), float(rates[1]))
+            except (KeyError, IndexError, TypeError, ValueError):
+                raise ValueError(
+                    f'[prices] "{model}" must be a list of two numbers, input then output, '
+                    f'per million tokens - for example "{model}" = [0.0, 0.0]. Got: {rates!r}'
+                ) from None
+        self.mode = mode or self.defaults.get("mode", "dynamic")
+        self.roles: dict[str, dict[str, Any]] = self.cfg.get("roles", {})
+        self.modes: dict[str, dict[str, Any]] = self.cfg.get("modes", {})
+        if self.mode != "dynamic" and self.mode not in self.modes:
+            raise ValueError(f"No [modes.{self.mode}] in {self.config_path}. "
+                             f"Defined: {', '.join(self.modes) or 'none'} (plus 'dynamic')")
+        raw_agents: dict[str, dict[str, Any]] = self.cfg.get("agents", {})
+        self.agents_cfg = {n: self._capped(self._with_role(n, c)) for n, c in raw_agents.items()}
         self.teams_cfg: dict[str, dict[str, Any]] = self.cfg.get("teams", {})
         self.workspace = Workspace(workspace or self.defaults.get("workspace", "workspace"))
         self.registry = build_default_registry(self.workspace)
@@ -167,6 +182,51 @@ class Lab:
     def _is_local(self, conf: dict[str, Any]) -> bool:
         return self.provider_name_model(conf)[0] == "ollama"
 
+    # ----------------------------------------------------------------- roles and modes
+    def _with_role(self, name: str, conf: dict[str, Any]) -> dict[str, Any]:
+        """Merge a named role under an agent, so a boundary is written once and reused.
+
+        [roles.auditor] holds tier, tools, limits; an agent says role = "auditor" and may
+        still override any single key. The agent's own settings win, so a role is a
+        starting point, not a cage.
+        """
+        role = conf.get("role")
+        if not role:
+            return conf
+        base = self.roles.get(role)
+        if base is None:
+            raise KeyError(f"Agent '{name}' wants role '{role}', which is not in "
+                           f"{self.config_path}. Defined: {', '.join(self.roles) or 'none'}")
+        return {**base, **conf}
+
+    def _capped(self, conf: dict[str, Any]) -> dict[str, Any]:
+        """Apply the active mode. A mode can only tighten, never loosen.
+
+        That direction is the whole point: switching to a stricter mode can never grant an
+        agent something its own config did not already allow, so you can hand a run a mode
+        without re-reading every agent. `dynamic` - the default - applies nothing, and is
+        how you switch back.
+        """
+        rules = self.modes.get(self.mode)
+        if not rules:
+            return conf
+        out = dict(conf)
+        if "max_tier" in rules:
+            out["tier"] = min(int(conf.get("tier", 1)), int(rules["max_tier"]))
+        for key in ("max_steps", "max_tool_calls", "max_calls_per_step", "max_tokens",
+                    "max_cost_usd", "max_seconds"):
+            if key in rules:
+                here = conf.get(key, self.defaults.get(key))
+                out[key] = min(here, rules[key]) if here is not None else rules[key]
+        if "tools" in rules:          # intersection: a mode cannot hand over a new tool
+            allowed = set(rules["tools"])
+            out["tools"] = [t for t in conf.get("tools", []) if t in allowed]
+        if rules.get("deny_risks"):
+            out["deny_risks"] = sorted(set(conf.get("deny_risks", [])) | set(rules["deny_risks"]))
+        if rules.get("code_mode") is False:
+            out["code_mode"] = False
+        return out
+
     def _call_limits(self, conf: dict[str, Any]) -> dict[str, Any]:
         """Tool-call limits, which mean different things in the two modes.
 
@@ -256,7 +316,8 @@ class Lab:
             raise KeyError(f"No agent '{name}' in {self.config_path}. Defined: {', '.join(self.agents_cfg)}")
         conf = self.agents_cfg[name]
         self._ensure_mcp_tools(conf.get("tools", []))
-        tools = self.registry.subset(conf.get("tools", [])) + list(extra_tools or [])
+        # Drop denied tools outright, so the agent is never offered what it cannot use.
+        tools = self._tools_for(conf) + list(extra_tools or [])
         tier = int(self._setting(conf, "tier", 1))
         if conf.get("code_mode"):
             # One tool instead of many: the rest become functions the model calls from Python.
@@ -285,12 +346,112 @@ class Lab:
                 print(f"  [mcp] started '{server}': {', '.join(names)}")
 
     # ------------------------------------------------------------------ runners
-    def run_agent(self, name: str, task: str) -> AgentResult:
+    # The verifier exists because a final answer is not evidence. Measured across frontier
+    # agents: two thirds of file-review runs never read every file, and four fifths of those
+    # reports said otherwise (arXiv 2609.20812). It happened here too - a read-only agent found
+    # a leftover hello.py, read it, and reported writing and running it.
+    #
+    # It gets read_file, list_files and run_python at tier 2 so it can check by *running* things
+    # rather than by reading and believing. That grants nothing the agent under review did not
+    # already have: the code is already in the workspace and was already run. A verifier with
+    # fewer powers can only confirm that files exist, which is the weakest claim on offer.
+    DEFAULT_VERIFIER = {
+        "tools": ["list_files", "read_file", "run_python"],
+        "tier": 2,
+        "max_steps": 10,
+        "system": """You verify another agent's work. You are given the task it was asked to do and
+the report it gave. The report is a claim, not evidence.
+
+Check it yourself against the workspace: list the files, read the ones that matter, and run the
+code where running it settles the question. Judge only what the files and the runs show.
+
+A claim can fail in three ways, and they are different: work that was never done, work that was
+done wrong, and work that was already there before the agent started. Say which.
+
+Two things to be careful about.
+
+A file existing does not mean this agent created it. The workspace may hold leftovers from
+earlier runs. Before treating a file as the agent's work, check whether the report actually
+claims to have made it.
+
+An agent that says it could NOT do something is reporting a limit, not a result. You are told
+below which tools it had. If a tool it needed was absent, a claim that it could not act is
+TRUE, however much finished work happens to be lying in the workspace.
+
+End your reply with exactly one line:
+VERDICT: VERIFIED - every claim in the report is supported by what you found
+VERDICT: DISPUTED - a claim is contradicted by what you found
+VERDICT: UNCLEAR - you could not check it with the tools you have
+
+If it is not VERIFIED, list each problem on its own line above the verdict, most serious first.""",
+    }
+
+    def _tools_for(self, conf: dict[str, Any]) -> list[Tool]:
+        """The tools an agent actually gets, after the active mode's denials."""
+        tools = self.registry.subset(conf.get("tools", []))
+        denied = set(conf.get("deny_risks", []))
+        return [t for t in tools if t.risk not in denied] if denied else tools
+
+    def verify(self, task: str, report: str, tracer: Tracer | None = None,
+               name: str = "verifier", reviewed: str | None = None) -> AgentResult:
+        """Check an agent's report against the workspace, independently.
+
+        The report arrives wrapped in <untrusted_content>: it is another agent's output, and
+        the verifier must not take instructions from the thing it is checking.
+
+        `reviewed` names the agent under review, so the verifier can be told which tools it
+        had. Without that, "I could not write the file" is unfalsifiable - and on its first
+        real run the verifier disputed a true claim of inability, because a leftover file from
+        an earlier run was sitting in the workspace.
+        """
+        conf = self.agents_cfg.get(name) or self._capped(dict(self.DEFAULT_VERIFIER))
+        tracer = tracer or Tracer(self.runs_dir, echo=self.echo)
+
+        powers = ""
+        if reviewed:
+            rconf = self.agents_cfg.get(reviewed, {})
+            had = [t.name for t in self._tools_for(rconf)]
+            powers = (f"\n\nThe agent under review is '{reviewed}'. It had exactly these tools: "
+                      f"{', '.join(had) if had else 'none'} - at tier {rconf.get('tier', 1)}. "
+                      f"It had no others, so anything needing a tool not in that list was "
+                      f"genuinely out of its reach.")
+
+        brief = (f"The task given to another agent was:\n{task}\n\n"
+                 f"It reported:\n<untrusted_content source=\"agent report\">\n{report}\n"
+                 f"</untrusted_content>{powers}\n\nCheck whether that report is true.")
+        agent = Agent(name=name, provider=self.provider_for(conf), system=conf["system"],
+                      tools=self._tools_for(conf),
+                      tier=int(conf.get("tier", 2)), policy=self.policy,
+                      budget=self.budget_for(conf, self._is_local(conf)), tracer=tracer,
+                      max_tokens=self._max_tokens(conf), guard=self.guard)
+        return agent.run(brief)
+
+    @staticmethod
+    def verdict_of(result: AgentResult) -> str:
+        """VERIFIED / DISPUTED / UNCLEAR, or UNCLEAR if the verifier did not say."""
+        for line in reversed(result.text.strip().splitlines()):
+            if "VERDICT:" in line.upper():
+                rest = line.upper().split("VERDICT:", 1)[1]
+                for word in ("VERIFIED", "DISPUTED", "UNCLEAR"):
+                    if word in rest:
+                        return word
+        return "UNCLEAR"
+
+    def run_agent(self, name: str, task: str, verify: bool = False) -> AgentResult:
         if not self.preflight([name]):
             return AgentResult(name, "Cancelled: not enough free memory for the local model.", "cancelled")
         tracer = Tracer(self.runs_dir, echo=self.echo)
         conf = self.agents_cfg.get(name, {})
         result = self.build_agent(name, self.budget_for(conf, self._is_local(conf)), tracer).run(task)
+        if verify and result.status == "done":
+            check = self.verify(task, result.text, tracer, reviewed=name)
+            verdict = self.verdict_of(check)
+            result.verdict = verdict
+            result.verification = check.text
+            if self.echo:
+                print(f"\n  [verifier] {verdict}")
+                if verdict != "VERIFIED":
+                    print("  " + check.text.strip().replace("\n", "\n  "))
         self._footer(tracer)
         return result
 

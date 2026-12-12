@@ -44,7 +44,10 @@ max_delay_seconds = 60
 "gemini-3.5-flash-lite" = [0.0, 0.0]    # Gemini free tier (your current default)
 "gemini-2.5-flash-lite" = [0.0, 0.0]    # Gemini free tier backup
 "gemini-2.5-flash" = [0.0, 0.0]         # Gemini free tier backup
-
+"openai/gpt-oss-120b" = [0.0, 0.0]
+"qwen/qwen3.8-27b" = [0.0, 0.0]
+"z-ai/glm-5.3-flash" = [0.0, 0.0]
+"moonshotai/kimi-k3.1-pro" = [0.0, 0.0]
 # ---------------------------------------------------------------------------
 # Your machine: Acer Predator, RTX 2060 (6 GB VRAM), 16 GB RAM, Windows 10.
 # Local models run free on the GPU through Ollama; these settings keep them inside 6 GB.
@@ -78,6 +81,17 @@ delete_note = "write"
 # ---------------------------------------------------------------------------
 # Agents
 # ---------------------------------------------------------------------------
+[modes.readonly]
+max_tier = 0
+deny_risks = ["write", "execute", "external"]
+
+[modes.locked]
+max_tier = 1
+max_steps = 6
+max_tool_calls = 20
+deny_risks = ["external"]
+tools = ["list_files", "read_file", "write_file"]
+
 [agents.researcher]
 tools = ["fetch_url", "read_file", "write_file", "list_files"]
 tier = 1

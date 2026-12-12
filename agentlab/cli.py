@@ -35,7 +35,7 @@ def _lab(args, workspace=None, unattended=False) -> Lab:
     if spend_approver is not None:
         kwargs["spend_approver"] = spend_approver
     return Lab(args.config, workspace=workspace, approver=tool_approver, overrides=overrides,
-               allow_expensive=args.allow_expensive, keep_last=args.keep_last,
+               allow_expensive=args.allow_expensive, keep_last=args.keep_last, mode=args.mode,
                    echo=not args.quiet, **kwargs)
 
 
@@ -57,6 +57,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--allow-expensive", action="store_true", help="permit models on the expensive list")
     p.add_argument("--approve-tools", action="store_true", help="auto-approve tool calls that would ask (careful)")
     p.add_argument("--approve-spend", action="store_true", help="auto-approve cost-guard prompts (caps still apply)")
+    p.add_argument("--mode", metavar="NAME",
+                   help="apply a [modes.NAME] boundary set; 'dynamic' (the default) applies none")
     p.add_argument("--keep-last", type=int, metavar="N",
                    help="mask tool output older than the last N model turns (errors are kept)")
     p.add_argument("--quiet", action="store_true")
@@ -65,6 +67,8 @@ def main(argv: list[str] | None = None) -> int:
     r = sub.add_parser("run", help="run one agent")
     r.add_argument("agent")
     r.add_argument("task")
+    r.add_argument("--verify", action="store_true",
+                   help="have a second agent check the result against the workspace")
     t = sub.add_parser("team", help="run a team (lead + workers)")
     t.add_argument("team")
     t.add_argument("task")
@@ -83,7 +87,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd in ("run", "team"):
         lab = _lab(args)
-        res = lab.run_agent(args.agent, args.task) if args.cmd == "run" else lab.run_team(args.team, args.task)
+        res = (lab.run_agent(args.agent, args.task, verify=getattr(args, 'verify', False))
+               if args.cmd == "run" else lab.run_team(args.team, args.task))
         print(f"\n=== {res.agent} ({res.status}) ===\n{res.text}")
         return 0 if res.status == "done" else 1
     if args.cmd == "eval":

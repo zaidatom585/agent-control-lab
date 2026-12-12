@@ -21,7 +21,28 @@ Operating rules:
 - If a tool call is refused or denied, do not retry the same call. Try another approach
   or explain what you need from the user.
 - When the task is complete, reply with your final answer and no tool calls.
+- Report only what you actually did. If you did not write a file, do not say you wrote it;
+  if you read an existing file, say so. Work you could not do is a finding, not a failure -
+  say plainly what was out of reach and why.
 """.strip()
+
+
+def tool_note(tools: dict[str, Any]) -> str:
+    """Tell the agent what it can and cannot do in this run.
+
+    Without it a read-only agent found a hello.py left over from an earlier run, read it, and
+    reported having written and executed it. The tools were correctly absent; the model filled
+    the gap with a guess. Naming the boundary removes the ambiguity - it does not remove the
+    propensity, which is what the verifier is for.
+    """
+    risks = {t.risk for t in tools.values()}
+    missing = [r for r in ("write", "execute", "external") if r not in risks]
+    if not missing:
+        return ""
+    cannot = {"write": "create or change files", "execute": "run code",
+              "external": "reach anything outside the workspace"}
+    return ("\nIn this run you have no tools to " + ", or ".join(cannot[r] for r in missing)
+            + ". That is deliberate. Report what you found; do not describe such work as done.")
 
 
 @dataclass
@@ -30,6 +51,8 @@ class AgentResult:
     text: str
     status: str  # "done" | "budget_exceeded" | "spend_refused" | "cancelled" | "stopped" | "error"
     messages: list[Message] = field(default_factory=list)
+    verdict: str = ""        # set when verified: VERIFIED | DISPUTED | UNCLEAR
+    verification: str = ""   # what the verifier found
 
 
 class Agent:
@@ -38,8 +61,8 @@ class Agent:
                  guard: CostGuard | None = None, keep_last: int | None = None):
         self.name = name
         self.provider = provider
-        self.system = f"{system.strip()}\n\n{SAFETY_NOTE}"
         self.tools = {t.name: t for t in tools}
+        self.system = f"{system.strip()}\n\n{SAFETY_NOTE}{tool_note(self.tools)}"
         self.tier = tier
         self.policy = policy
         self.budget = budget

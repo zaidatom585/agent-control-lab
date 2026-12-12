@@ -374,6 +374,18 @@ PRESETS: dict[str, dict[str, Any]] = {
     "openai": {"api_key_env": "OPENAI_API_KEY"},
     "gemini": {"api_key_env": "GEMINI_API_KEY",
                "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/"},
+    # Both are OpenAI-compatible, so they need no code beyond a base URL and a key name.
+    # NVIDIA NIM hosts open-weight models (GLM, DeepSeek, Llama, Qwen) free, no card, ~40 RPM.
+    "nvidia": {"api_key_env": "NVIDIA_API_KEY",
+               "base_url": "https://integrate.api.nvidia.com/v1"},
+    # Groq runs open models on LPU hardware - fast, free developer plan, no card.
+    "groq": {"api_key_env": "GROQ_API_KEY",
+             "base_url": "https://api.groq.com/openai/v1"},
+    # Z.ai serves the GLM family direct. The Flash models are free, ~1 req/sec, no card, and
+    # unlike most free tiers Z.ai states it does not train on API traffic without consent.
+    # Note: open.bigmodel.cn is the separate China platform, with a different base URL.
+    "zai": {"api_key_env": "ZAI_API_KEY",
+            "base_url": "https://api.z.ai/api/paas/v4/"},
 }
 
 
