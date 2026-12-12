@@ -41,7 +41,7 @@ python -m agentlab eval evals\starter_tasks.jsonl --approve-tools
 python -m agentlab cost
 ```
 
-## Running on your laptop (RTX 2060 6 GB, 16 GB RAM)
+## Running on my laptop (RTX 2060 6 GB, 16 GB RAM)
 
 AgentLab is tuned for this machine in the `[machine]` section of `agents.toml`:
 
