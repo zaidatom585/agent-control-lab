@@ -11,3 +11,15 @@ __pycache__/
 *.exe
 agentlab.egg-info/
 _strays/
+
+# stray outputs from runs
+before.csv
+after.csv
+*.tmp
+
+# downloaded bundles and run leftovers
+*.zip
+checks_v*/
+before.csv
+after.csv
+
