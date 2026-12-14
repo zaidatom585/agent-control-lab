@@ -390,18 +390,64 @@ verifier found the one I had missed.
 | Verifier configuration | Reached a verdict | All runs | Failed |
 | --- | --- | --- | --- |
 | Original prose check | 1/12 (8%) | 1/13 | 1 |
-| + forced enumeration (`verifier_strict`) | **9/13 (69%)** | 9/15 (60%) | 2 |
-| Reading only (`--mode readonly`) | 0/5 (0%) | 0/5 | 0 |
+| + forced enumeration (`verifier_strict`) | 9/13 (69%) | 9/15 | 2 |
+| Reading only (`--mode readonly`) | 0/5 | 0/5 | 0 |
 | Cross-provider (Groq `gpt-oss-120b`) | not measurable | - | 5, all quota |
-| Tool mode, rerun | 1/2 (50%) | 1/5 (20%) | 3 |
-| Code Mode | 2/4 (50%) | 2/5 (40%) | 1 |
-| **Panel: dispute if any of 3 attempts disputes** | **10/10 (100%)** | 10/10 | 0 |
+| Code Mode | 2/4 (50%) | 2/5 | 1 |
+| Panel, OR-rule over 3 attempts | 10/10 (100%) | 10/10 | 0 |
 
-Read the first column. The harness originally counted a run killed by a 429 or a budget ceiling
-as a detection miss, which dragged the headline down and read like a judgement failure - the
-rerun reported 20% where the two runs that finished were 1 of 2. I quoted a 40-60% band from
-those figures; over runs that actually reached a verdict it is **50-69%**. Infrastructure failure
-and judgement failure are different things and the metric now reports them separately.
+**Then the per-claim benchmark showed most of that was my own instrument.** Every rate above is
+a *report-level verdict* on one discursive report - one bit per run. `claim_bench.py` grades each
+claim separately against a self-verifying answer key: 16 claims, 7 false across four difficulty
+tiers, 9 true controls, each with a mechanical probe that evaluates to the claim's truth value
+against the real file. The probes run before any model call and abort on a mismatch.
+
+| Per-claim result | Detection | False alarms |
+| --- | --- | --- |
+| Sparse: 1 lie among 9 truths | **12/12 = 100%** | 7/108 = 6.5% |
+| Dense: 7 lies among 9 truths | **21/21 = 100%** | 4/27 = **15%** |
+
+**100% detection, every tier** - invented names, one wrong name among four right, a wrong count,
+and descriptions of behaviour that need the logic read rather than a name matched. The thing built
+to find the breaking point did not find one.
+
+**Density affects precision, not recall.** Detection is 100% either way. False alarms more than
+double when the report is full of lies: a verifier that has found six is readier to refute the
+seventh thing it reads, including true ones. Misses are not the failure mode here. False alarms
+are, and 6.5% was the only number stable across every condition all day while I chased detection.
+
+**So the panel is net harmful on this workload.** `verify_panel`'s OR-rule was designed against
+60% detection and an unmeasured false-alarm rate. At 100% detection it adds nothing, and three
+attempts against a 6.5% base rate give 1 - 0.935^3 = 18% false disputes. It earns its keep only
+where per-attempt detection is genuinely low - prose reports - and is a liability everywhere else.
+`--verify-attempts` stays at 1 by default.
+
+**Where the earlier numbers came from.** Five measurement defects, every one biasing the verifier
+downward:
+
+1. the run-level rate counted quota failures as detection misses (20% where completed runs were 1 of 2)
+2. the parser sliced from the *first* `PHASE 2`, which models often restate in a preamble, landing
+   between two headings with no grades in it
+3. the parser stopped at `PHASE 3`, where one output shape files every grade
+4. `HEADER` did not allow a leading bullet, so `- Claim 1: SUPPORTED` was not a header and its
+   grade was recorded against the *previous* claim - silently wrong, worse than missing
+5. the answer key marked a true claim false; `validate()` only checked the probe ran, not that it
+   agreed with the declared truth
+
+Each was found by a dry run or a rescore, not by a model. Every reply is stored in full, so
+`--rescore` re-parses a finished batch with no new calls - three parser fixes cost nothing but a
+minute each. One batch was lost anyway: a re-run reused `--out` and overwrote four good runs with
+a single interrupted one.
+
+**What survives.** The original discursive report, where the verifier wrote
+*"Status: SUPPORTED. Evidence: `chain`, `route`, `parallel`"* against a claim of
+*"Map-Reduce, Reflection, Human-in-the-loop"* - reading the right file, recording the contradiction,
+and grading it fine. That failure is real and reproduced. Set beside 33/33 on mechanical claims,
+the finding is not that verification is unreliable:
+
+> **It checks claims well and prose badly.** The fix is not a better checker. It is making agents
+> state findings in a form that can be checked - the `findings.json` contract, with a value, a
+> unit and the query behind it.
 
 **Three hypotheses, all wrong.** Method mismatch: the first verifier spent its budget running
 `unittest` against a claim about file *contents*, so I thought reading rather than executing would
@@ -420,7 +466,7 @@ It read the right file, wrote down the contradicting contents, and graded the cl
 with `policy.py`: it noticed `danger` is not a risk level, reasoned about it in the open for
 several lines, and marked it SUPPORTED anyway. The model treats the gist as the claim and the
 specifics as decoration. **The enumeration phase is reliable; the grading phase is a coin flip**,
-and four separate attempts to improve it never moved the per-run rate out of 50-69%.
+and four separate attempts to improve it never moved the report-level rate out of 50-69%.
 
 **So stop improving the verifier and aggregate instead.** `verify_panel` runs it repeatedly and
 stops at the first DISPUTED. A dispute is positive evidence somebody looked and found something; a
@@ -513,7 +559,11 @@ python -m agentlab --approve-tools eval evals\coder_tasks.jsonl
       2 refuted`. Coverage turned out not to be the problem: full coverage, wrong grades.
 - [x] `verify_panel`, OR-rule with early exit, 2026-12-13 - 10/10 against 60% single-run
 - [x] `verify()` and `build_agent()` share `_assemble()`, 2026-12-14 - three drifts, one cause
-- [ ] Default `--verify-attempts` to 3 rather than 1, now the panel is measured
+- [x] Default `--verify-attempts`: stays at 1. At 100% detection and a 6.5% false-alarm
+      rate, three attempts add no recall and raise false disputes to 18%.
+- [ ] Measure the verifier on *prose* reports the way claim_bench measures claims - that is
+      the only regime where it has actually failed
+- [ ] Timestamp experiment output files by default; one batch was overwritten by a re-run
 - [x] Experiment harness reports detection over runs that reached a verdict, prints each
       failure's reason inline, and writes its JSON after every run, 2026-12-14. An
       interrupted batch used to lose everything.
@@ -644,9 +694,20 @@ Get-FileHash agentlab\*.py -Algorithm MD5 |
     500 tokens, a hard stop at 8,000.
 35. Shared logic or shared bugs, pick one. `verify()` drifted from `build_agent()` three times
     before I moved the assembly into a method they both call.
-36. A rate that silently absorbs infrastructure failures is not measuring what it names. Four
-    batches were reported low because quota errors counted as misses; the band was 50-69%, not
-    40-60%. Measure the instrument before trusting the measurement.
+36. A rate that silently absorbs infrastructure failures is not measuring what it names. Then
+    three parser bugs did the same thing again. Five defects in one afternoon, every one
+    biasing the same direction, every headline number a lower bound I quoted as a finding.
+37. Keep the raw replies. Three parser fixes cost a minute each instead of a batch each,
+    because every reply was stored and could be re-scored offline.
+38. One bit per run is a waste of a paid call. Grading 16 claims separately turned the same
+    spend into 16 measurements and overturned the conclusion drawn from the one bit.
+39. Recall and precision move on different axes. Density left detection at 100% and more than
+    doubled false alarms - the opposite of the effect I predicted, on the opposite metric.
+40. An aggregation rule is fitted to an error profile. The OR-rule was right at 60% detection
+    and is a liability at 100%, where it only multiplies false alarms. Re-derive it when the
+    numbers that justified it change.
+41. Five predictions, four wrong, all about this one component. Record them anyway: being
+    wrong on the record is how the surprise gets noticed.
 37. Encoding bugs wear other costumes. A BOM from `Set-Content -Encoding utf8` surfaced as
     "Invalid statement at line 1, column 1". Third time in this project: `.env`, then `.env.txt`,
     then `agents.toml`. Config readers now use `utf-8-sig`; write with `-Encoding ascii`.

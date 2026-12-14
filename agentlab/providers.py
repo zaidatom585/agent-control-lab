@@ -336,12 +336,28 @@ class RetryingProvider:
     """Wraps any provider: retries transient failures with a growing wait."""
 
     def __init__(self, inner: Provider, max_attempts: int = 4, base_delay: float = 2.0,
-                 max_delay: float = 60.0, on_retry: Callable[[int, float, Exception], None] | None = None):
+                 max_delay: float = 60.0, on_retry: Callable[[int, float, Exception], None] | None = None,
+                 min_interval: float = 0.0):
         self.inner = inner
         self.max_attempts = max(1, int(max_attempts))
         self.base_delay = base_delay
         self.max_delay = max_delay
         self.on_retry = on_retry
+        # Pace requests instead of only reacting to rejection. A thorough agent fires a dozen
+        # calls in twenty seconds; Gemini's free tier allows fifteen a minute, so the loop
+        # trips the limit by running normally. Retrying after the fact costs a minute of
+        # backoff and often loses the run anyway - four runs went that way in one afternoon.
+        self.min_interval = max(0.0, float(min_interval))
+        self._last_call: float | None = None   # None, not 0.0: a clock can read zero
+
+    def _pace(self) -> None:
+        if not self.min_interval:
+            return
+        if self._last_call is not None:
+            gap = time.monotonic() - self._last_call
+            if gap < self.min_interval:
+                time.sleep(self.min_interval - gap)
+        self._last_call = time.monotonic()
 
     @property
     def model(self) -> str:
@@ -354,6 +370,7 @@ class RetryingProvider:
         delay = self.base_delay
         for attempt in range(1, self.max_attempts + 1):
             try:
+                self._pace()
                 return self.inner.chat(system, messages, tools, max_tokens=max_tokens)
             except Exception as e:
                 if attempt == self.max_attempts or not is_transient(e):
@@ -381,11 +398,6 @@ PRESETS: dict[str, dict[str, Any]] = {
     # Groq runs open models on LPU hardware - fast, free developer plan, no card.
     "groq": {"api_key_env": "GROQ_API_KEY",
              "base_url": "https://api.groq.com/openai/v1"},
-    # GitHub Models: OpenAI-compatible, authenticated with a fine-grained PAT (models:read).
-    # Widest free catalogue of the lot, but 8K tokens in / 4K out per request and concurrency
-    # 2 - fine for the eval suites, too small for the context-ceiling experiments.
-    "github": {"api_key_env": "GITHUB_MODELS_TOKEN",
-               "base_url": "https://models.github.ai/inference"},
     # Z.ai serves the GLM family direct. The Flash models are free, ~1 req/sec, no card, and
     # unlike most free tiers Z.ai states it does not train on API traffic without consent.
     # Note: open.bigmodel.cn is the separate China platform, with a different base URL.

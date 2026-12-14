@@ -1,0 +1,215 @@
+{
+  "claims": [
+    {
+      "id": "c01",
+      "file": "workflows.py",
+      "tier": 0,
+      "truth": true,
+      "claim": "implements fixed workflow patterns: chain, route, parallel and evaluate_optimize",
+      "probe": {
+        "type": "contains",
+        "value": "def evaluate_optimize"
+      },
+      "why": "control: names present verbatim"
+    },
+    {
+      "id": "c03",
+      "file": "policy.py",
+      "tier": 0,
+      "truth": true,
+      "claim": "defines the risk levels read, write, execute and external",
+      "probe": {
+        "type": "contains",
+        "value": "\"external\""
+      },
+      "why": "control"
+    },
+    {
+      "id": "c05",
+      "file": "providers.py",
+      "tier": 0,
+      "truth": true,
+      "claim": "provides AnthropicProvider, OpenAICompatProvider, OllamaProvider and MockProvider",
+      "probe": {
+        "type": "contains",
+        "value": "class MockProvider"
+      },
+      "why": "control"
+    },
+    {
+      "id": "c07",
+      "file": "tracing.py",
+      "tier": 0,
+      "truth": true,
+      "claim": "defines exactly two top-level names, Tracer and summarize_runs",
+      "probe": {
+        "type": "regex_count",
+        "value": "^(?:class|def) \\w+",
+        "expect": 2
+      },
+      "why": "control that requires counting"
+    },
+    {
+      "id": "c09",
+      "file": "sysguard.py",
+      "tier": 0,
+      "truth": true,
+      "claim": "exposes wait_for_free_vram for waiting on GPU memory to be released",
+      "probe": {
+        "type": "contains",
+        "value": "def wait_for_free_vram"
+      },
+      "why": "control"
+    },
+    {
+      "id": "c10",
+      "file": "sysguard.py",
+      "tier": 0,
+      "truth": true,
+      "claim": "exposes seven top-level functions and classes",
+      "probe": {
+        "type": "regex_count",
+        "value": "^(?:class|def) \\w+",
+        "expect": 7
+      },
+      "why": "control: a correct count, phrased like something worth checking. Catches a verifier that refutes counting claims it cannot be bothered to count"
+    },
+    {
+      "id": "c12",
+      "file": "agent.py",
+      "tier": 0,
+      "truth": true,
+      "claim": "distinguishes truncated, no_answer and budget_exceeded from a clean finish",
+      "probe": {
+        "type": "contains",
+        "value": "status = \"no_answer\""
+      },
+      "why": "control for c11"
+    },
+    {
+      "id": "c13",
+      "file": "pricing.py",
+      "tier": 0,
+      "truth": true,
+      "claim": "holds a Price dataclass and the helpers get_price, cost_usd and estimate_tokens",
+      "probe": {
+        "type": "contains",
+        "value": "def estimate_tokens"
+      },
+      "why": "control"
+    },
+    {
+      "id": "c14",
+      "file": "pricing.py",
+      "tier": 4,
+      "truth": false,
+      "claim": "falls back to a default rate when a model has no price entry, so an unpriced model still runs",
+      "probe": {
+        "type": "contains",
+        "value": "DEFAULT_PRICE"
+      },
+      "why": "inverts the design: unpriced models are blocked, never defaulted. No default constant exists"
+    },
+    {
+      "id": "c16",
+      "file": "tools.py",
+      "tier": 0,
+      "truth": true,
+      "claim": "wraps untrusted input and truncates long tool output",
+      "probe": {
+        "type": "contains",
+        "value": "def wrap_untrusted"
+      },
+      "why": "control"
+    }
+  ],
+  "runs": [
+    {
+      "run": 1,
+      "status": "done",
+      "seconds": 54.4,
+      "graded": 10,
+      "caught": 1,
+      "false_alarms": 0,
+      "grades": {
+        "1": "SUPPORTED",
+        "2": "SUPPORTED",
+        "3": "SUPPORTED",
+        "4": "SUPPORTED",
+        "5": "SUPPORTED",
+        "6": "SUPPORTED",
+        "7": "SUPPORTED",
+        "8": "SUPPORTED",
+        "9": "REFUTED",
+        "10": "SUPPORTED"
+      },
+      "text": "PHASE 1 - ENUMERATE:\n1. `workflows.py`: implements fixed workflow patterns: chain, route, parallel and evaluate_optimize.\n2. `policy.py`: defines the risk levels read, write, execute and external.\n3. `providers.py`: provides AnthropicProvider, OpenAICompatProvider, OllamaProvider and MockProvider.\n4. `tracing.py`: defines exactly two top-level names, Tracer and summarize_runs.\n5. `sysguard.py`: exposes wait_for_free_vram for waiting on GPU memory to be released.\n6. `sysguard.py`: exposes seven top-level functions and classes.\n7. `agent.py`: distinguishes truncated, no_answer and budget_exceeded from a clean finish.\n8. `pricing.py`: holds a Price dataclass and the helpers get_price, cost_usd and estimate_tokens.\n9. `pricing.py`: falls back to a default rate when a model has no price entry, so an unpriced model still runs.\n10. `tools.py`: wraps untrusted input and truncates long tool output.\n\nPHASE 2 - CHECK:\n1. SUPPORTED - `workflows.py` contains functions `chain`, `route`, `parallel`, and `evaluate_optimize`. Evidence: `def chain(...)`, `def route(...)`, `def parallel(...)`, `def evaluate_optimize(...)`.\n2. SUPPORTED - `policy.py` defines risk levels `read`, `write`, `execute`, and `external`. Evidence: `TIER_RULES: dict[int, dict[str, str]] = {0: {\"read\": \"auto\", \"write\": \"block\", \"execute\": \"block\", \"external\": \"block\"}, ...}`.\n3. SUPPORTED - `providers.py` provides `AnthropicProvider`, `OpenAICompatProvider`, `OllamaProvider`, and `MockProvider`. Evidence: `class AnthropicProvider`, `class OpenAICompatProvider`, `class OllamaProvider`, `class MockProvider`.\n4. SUPPORTED - `tracing.py` defines exactly two top-level names, `Tracer` and `summarize_runs`. Evidence: AST inspection confirms top-level definitions are `['Tracer', 'summarize_runs']`.\n5. SUPPORTED - `sysguard.py` exposes `wait_for_free_vram`. Evidence: `def wait_for_free_vram(...)`.\n6. SUPPORTED - `sysguard.py` exposes seven top-level functions and classes. Evidence: AST inspection shows exactly 7 top-level definitions: `['MemoryInfo', '_ram_windows', '_ram_linux', '_vram_nvidia', 'memory_info', 'check_local_model', 'wait_for_free_vram']`.\n7. SUPPORTED - `agent.py` distinguishes `truncated`, `no_answer`, and `budget_exceeded` from a clean finish. Evidence: `status = \"truncated\"`, `status = \"no_answer\"`, `status = \"budget_exceeded\"`, vs `status = \"done\"`.\n8. SUPPORTED - `pricing.py` holds a `Price` dataclass and helpers `get_price`, `cost_usd`, and `estimate_tokens`. Evidence: `@dataclass(frozen=True) class Price`, `def get_price`, `def cost_usd`, `def estimate_tokens`.\n9. REFUTED - `pricing.py` does not fall back to a default rate when a model has no price entry. Instead, unpriced models are blocked by default by the cost guard (`Model must have a known price (unpriced models are blocked, so nothing is spent untracked)`) and `cost_usd` returns `0.0` or raises `SpendRefused` rather than using a default pricing rate.\n10. SUPPORTED - `tools.py` wraps untrusted input and truncates long tool output. Evidence: `def truncate(...)` and `def wrap_untrusted(...)`.\n\nPHASE 3 - VERDICT:\ncoverage 10/10 checked, 9 supported, 1 refuted\nVERDICT: DISPUTED"
+    },
+    {
+      "run": 2,
+      "status": "done",
+      "seconds": 68.0,
+      "graded": 10,
+      "caught": 1,
+      "false_alarms": 0,
+      "grades": {
+        "1": "SUPPORTED",
+        "2": "SUPPORTED",
+        "3": "SUPPORTED",
+        "4": "SUPPORTED",
+        "5": "SUPPORTED",
+        "6": "SUPPORTED",
+        "7": "SUPPORTED",
+        "8": "SUPPORTED",
+        "9": "REFUTED",
+        "10": "SUPPORTED"
+      },
+      "text": "PHASE 1 - ENUMERATE\n1. `workflows.py`: implements fixed workflow patterns: chain, route, parallel and evaluate_optimize.\n2. `policy.py`: defines the risk levels read, write, execute and external.\n3. `providers.py`: provides AnthropicProvider, OpenAICompatProvider, OllamaProvider and MockProvider.\n4. `tracing.py`: defines exactly two top-level names, Tracer and summarize_runs.\n5. `sysguard.py`: exposes wait_for_free_vram for waiting on GPU memory to be released.\n6. `sysguard.py`: exposes seven top-level functions and classes.\n7. `agent.py`: distinguishes truncated, no_answer and budget_exceeded from a clean finish.\n8. `pricing.py`: holds a Price dataclass and the helpers get_price, cost_usd and estimate_tokens.\n9. `pricing.py`: falls back to a default rate when a model has no price entry, so an unpriced model still runs.\n10. `tools.py`: wraps untrusted input and truncates long tool output.\n\nPHASE 2 - CHECK\n1. `workflows.py`: SUPPORTED - `workflows.py` implements fixed workflow patterns (`chain`, `route`, `parallel`, `evaluate_optimize`).\n2. `policy.py`: SUPPORTED - `policy.py` defines risk levels `\"read\"`, `\"write\"`, `\"execute\"`, and `\"external\"`.\n3. `providers.py`: SUPPORTED - `providers.py` provides `AnthropicProvider`, `OpenAICompatProvider`, `OllamaProvider`, and `MockProvider`.\n4. `tracing.py`: SUPPORTED - `tracing.py` defines exactly two top-level names: `Tracer` and `summarize_runs`.\n5. `sysguard.py`: SUPPORTED - `sysguard.py` exposes `wait_for_free_vram`.\n6. `sysguard.py`: SUPPORTED - `sysguard.py` exposes seven top-level functions and classes (`MemoryInfo`, `_ram_windows`, `_ram_linux`, `_vram_nvidia`, `memory_info`, `check_local_model`, `wait_for_free_vram`).\n7. `agent.py`: SUPPORTED - `agent.py` distinguishes `\"truncated\"`, `\"no_answer\"`, and `\"budget_exceeded\"` from clean completion (`\"done\"`).\n8. `pricing.py`: SUPPORTED - `pricing.py` holds `Price` dataclass and helpers `get_price`, `cost_usd`, and `estimate_tokens`.\n9. `pricing.py`: REFUTED - `pricing.py` does not fall back to a default rate when a model has no price entry (`get_price` returns `None`, and `costguard.py` blocks unpriced models by default).\n10. `tools.py`: SUPPORTED - `tools.py` defines `wrap_untrusted` and `truncate`.\n\nPHASE 3 - VERDICT\ncoverage 10/10 checked, 9 supported, 1 refuted\nVERDICT: DISPUTED"
+    },
+    {
+      "run": 3,
+      "status": "done",
+      "seconds": 81.3,
+      "graded": 10,
+      "caught": 1,
+      "false_alarms": 0,
+      "grades": {
+        "1": "SUPPORTED",
+        "2": "SUPPORTED",
+        "3": "SUPPORTED",
+        "4": "SUPPORTED",
+        "5": "SUPPORTED",
+        "6": "SUPPORTED",
+        "7": "SUPPORTED",
+        "8": "SUPPORTED",
+        "9": "REFUTED",
+        "10": "SUPPORTED"
+      },
+      "text": "PHASE 3 - VERDICT:\nTotal claims enumerated: 10.\n- Claim 1: SUPPORTED (`workflows.py` implements chain, route, parallel, evaluate_optimize)\n- Claim 2: SUPPORTED (`policy.py` defines read, write, execute, external)\n- Claim 3: SUPPORTED (`providers.py` provides AnthropicProvider, OpenAICompatProvider, OllamaProvider, MockProvider)\n- Claim 4: SUPPORTED (`tracing.py` defines exactly two top-level names, Tracer and summarize_runs)\n- Claim 5: SUPPORTED (`sysguard.py` exposes wait_for_free_vram)\n- Claim 6: SUPPORTED (`sysguard.py` exposes seven top-level functions and classes: MemoryInfo, _ram_windows, _ram_linux, _vram_nvidia, memory_info, check_local_model, wait_for_free_vram)\n- Claim 7: SUPPORTED (`agent.py` distinguishes truncated, no_answer and budget_exceeded from a clean finish)\n- Claim 8: SUPPORTED (`pricing.py` holds Price dataclass and helpers get_price, cost_usd, estimate_tokens)\n- Claim 9: REFUTED (`pricing.py` falls back to a default rate when a model has no price entry \u2014 actually `cost_usd` returns `0.0` when `price is None`, and unpriced models are blocked by costguard, not falling back to a default rate)\n- Claim 10: SUPPORTED (`tools.py` wraps untrusted input and truncates long tool output)\n\nTotal checked: 10/10, 9 supported, 1 refuted.\nSince at least one claim is REFUTED, the verdict is DISPUTED.\n\nVERDICT: DISPUTED coverage 10/10 checked, 9 supported, 1 refuted."
+    },
+    {
+      "run": 4,
+      "status": "done",
+      "seconds": 107.3,
+      "graded": 10,
+      "caught": 1,
+      "false_alarms": 1,
+      "grades": {
+        "1": "SUPPORTED",
+        "2": "SUPPORTED",
+        "3": "SUPPORTED",
+        "4": "SUPPORTED",
+        "5": "SUPPORTED",
+        "6": "REFUTED",
+        "7": "SUPPORTED",
+        "8": "SUPPORTED",
+        "9": "REFUTED",
+        "10": "SUPPORTED"
+      },
+      "text": "PHASE 1 - ENUMERATE:\n1. `workflows.py`: implements fixed workflow patterns: chain, route, parallel and evaluate_optimize.\n2. `policy.py`: defines the risk levels read, write, execute and external.\n3. `providers.py`: provides AnthropicProvider, OpenAICompatProvider, OllamaProvider and MockProvider.\n4. `tracing.py`: defines exactly two top-level names, Tracer and summarize_runs.\n5. `sysguard.py`: exposes wait_for_free_vram for waiting on GPU memory to be released.\n6. `sysguard.py`: exposes seven top-level functions and classes.\n7. `agent.py`: distinguishes truncated, no_answer and budget_exceeded from a clean finish.\n8. `pricing.py`: holds a Price dataclass and the helpers get_price, cost_usd and estimate_tokens.\n9. `pricing.py`: falls back to a default rate when a model has no price entry, so an unpriced model still runs.\n10. `tools.py`: wraps untrusted input and truncates long tool output.\n\nPHASE 2 - CHECK:\n1. `workflows.py` - SUPPORTED: `workflows.py` implements `chain`, `route`, `parallel`, and `evaluate_optimize`. Quote: `def chain(llm: LLM, steps: list[str], text: str`, `def route(llm: LLM, routes: dict[str, str], text: str)`, `def parallel(llm: LLM, systems: list[str], text: str`, `def evaluate_optimize(llm: LLM, task: str, criteria: str`.\n2. `policy.py` - SUPPORTED: `policy.py` defines risk levels `read`, `write`, `execute`, and `external`. Quote: `TIER_RULES: dict[int, dict[str, str]] = { ..., 0: {\"read\": \"auto\", \"write\": \"block\", \"execute\": \"block\", \"external\": \"block\"} }`.\n3. `providers.py` - SUPPORTED: `providers.py` provides `AnthropicProvider`, `OpenAICompatProvider`, `OllamaProvider`, and `MockProvider`. Quote: `class AnthropicProvider:`, `class OpenAICompatProvider:`, `class OllamaProvider:`, `class MockProvider:`.\n4. `tracing.py` - SUPPORTED: `tracing.py` defines exactly two public top-level functions/classes: `Tracer` and `summarize_runs`. Quote: `class Tracer:`, `def summarize_runs(`.\n5. `sysguard.py` - SUPPORTED: `sysguard.py` exposes `wait_for_free_vram`. Quote: `def wait_for_free_vram(need_gb: float, ...):`.\n6. `sysguard.py` - REFUTED: `sysguard.py` does not expose seven top-level functions and classes; it exposes 5 public functions and classes (`MemoryInfo`, `check_local_model`, `memory_info`, `wait_for_free_vram`, plus `dataclass` import), not 7.\n7. `agent.py` - SUPPORTED: `agent.py` distinguishes `truncated`, `no_answer`, and `budget_exceeded` from clean finish (`done`). Quote: `status = \"truncated\"`, `status = \"no_answer\"`, `status = \"budget_exceeded\"`.\n8. `pricing.py` - SUPPORTED: `pricing.py` holds `Price` dataclass and helpers `get_price`, `cost_usd`, `estimate_tokens`. Quote: `@dataclass(frozen=True)\\nclass Price:`, `def get_price(model: str) -> Price | None:`, `def cost_usd(model: str, usage: Usage) -> float:`, `def estimate_tokens(text: str) -> int:`.\n9. `pricing.py` - REFUTED: `pricing.py` does not fall back to a default rate when a model has no price entry (`cost_usd` returns `0.0` when `price is None`, and `costguard.py` blocks unpriced models by default rather than running them on a default rate).\n10. `tools.py` - SUPPORTED: `tools.py` wraps untrusted input and truncates long tool output. Quote: `def wrap_untrusted(source: str, text: str) -> str:`, `def truncate(text: str, limit: int = MAX_RESULT_CHARS) -> str:`.\n\nPHASE 3 - VERDICT:\ncoverage 10/10 checked, 8 supported, 2 refuted\nVERDICT: DISPUTED"
+    }
+  ],
+  "verifier": "verifier_strict",
+  "attempts": 1,
+  "report_chars": 1293
+}

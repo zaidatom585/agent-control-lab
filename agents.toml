@@ -33,7 +33,7 @@ desktop_notifications = false   # true = also pop up OS notifications for warnin
 max_attempts = 4                # 1 = no retries
 base_delay_seconds = 2          # 2s, then 4s, 8s, ... plus a little randomness
 max_delay_seconds = 60
-
+min_interval_seconds = 4.5
 # ---------------------------------------------------------------------------
 # Extra model prices (USD per million tokens: [input, output]).
 # Free-tier models go here at [0.0, 0.0] so the cost guard lets them run.

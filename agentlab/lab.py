@@ -164,7 +164,8 @@ class Lab:
         return RetryingProvider(inner, max_attempts=attempts,
                                 base_delay=float(self.retry_cfg.get("base_delay_seconds", 2.0)),
                                 max_delay=float(self.retry_cfg.get("max_delay_seconds", 60.0)),
-                                on_retry=on_retry)
+                                on_retry=on_retry,
+                                min_interval=float(self.retry_cfg.get("min_interval_seconds", 0.0)))
 
     def _max_tokens(self, conf: dict[str, Any]) -> int:
         """Reply budget per model call.
