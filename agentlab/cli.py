@@ -69,6 +69,11 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("task")
     r.add_argument("--verify", action="store_true",
                    help="have a second agent check the result against the workspace")
+    r.add_argument("--verify-attempts", type=int, default=1, metavar="N",
+                   help="verify up to N times, stopping at the first DISPUTED (default 1). "
+                        "One verification caught a known fabrication 60%% of the time; three "
+                        "attempts under this rule caught it 5/5, at about 1.7 attempts on "
+                        "average because it stops early")
     t = sub.add_parser("team", help="run a team (lead + workers)")
     t.add_argument("team")
     t.add_argument("task")
@@ -87,7 +92,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd in ("run", "team"):
         lab = _lab(args)
-        res = (lab.run_agent(args.agent, args.task, verify=getattr(args, 'verify', False))
+        res = (lab.run_agent(args.agent, args.task, verify=getattr(args, "verify", False),
+                             verify_attempts=getattr(args, "verify_attempts", 1))
                if args.cmd == "run" else lab.run_team(args.team, args.task))
         print(f"\n=== {res.agent} ({res.status}) ===\n{res.text}")
         return 0 if res.status == "done" else 1

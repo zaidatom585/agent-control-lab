@@ -311,10 +311,16 @@ class Lab:
                 return False
         return True
 
-    def build_agent(self, name: str, budget: Budget, tracer: Tracer, extra_tools: list | None = None) -> Agent:
-        if name not in self.agents_cfg:
-            raise KeyError(f"No agent '{name}' in {self.config_path}. Defined: {', '.join(self.agents_cfg)}")
-        conf = self.agents_cfg[name]
+    def _assemble(self, name: str, conf: dict[str, Any], budget: Budget, tracer: Tracer,
+                  extra_tools: list | None = None) -> Agent:
+        """Build an Agent from a config. The single place that knows how.
+
+        build_agent and verify both come through here. They did not used to, and verify drifted
+        three times as a result: it missed deny_risks (which produced a false DISPUTED on a true
+        claim), then keep_last (which cost a cross-provider run to a token ceiling), then
+        code_mode (which would have been silently ignored). Each was the same mistake - a second
+        copy of assembly logic that nobody remembered to update.
+        """
         self._ensure_mcp_tools(conf.get("tools", []))
         # Drop denied tools outright, so the agent is never offered what it cannot use.
         tools = self._tools_for(conf) + list(extra_tools or [])
@@ -327,8 +333,12 @@ class Lab:
         return Agent(name=name, provider=self.provider_for(conf), system=conf["system"], tools=tools,
                      tier=tier, policy=self.policy, budget=budget,
                      tracer=tracer, max_tokens=self._max_tokens(conf), guard=self.guard,
-                     keep_last=self.keep_last if self.keep_last is not None
-                     else conf.get("keep_last", self.defaults.get("keep_last")))
+                     keep_last=self._keep_last(conf))
+
+    def build_agent(self, name: str, budget: Budget, tracer: Tracer, extra_tools: list | None = None) -> Agent:
+        if name not in self.agents_cfg:
+            raise KeyError(f"No agent '{name}' in {self.config_path}. Defined: {', '.join(self.agents_cfg)}")
+        return self._assemble(name, self.agents_cfg[name], budget, tracer, extra_tools)
 
     def _ensure_mcp_tools(self, tool_names: list[str]) -> None:
         """Start any MCP server whose tools an agent uses (once), registering its tools."""
@@ -386,6 +396,19 @@ VERDICT: UNCLEAR - you could not check it with the tools you have
 If it is not VERIFIED, list each problem on its own line above the verdict, most serious first.""",
     }
 
+    def _keep_last(self, conf: dict[str, Any]) -> int | None:
+        """CLI flag, then the agent's own setting, then [defaults]. None keeps everything.
+
+        This lived inline in build_agent, so verify() - which builds its Agent by hand - never
+        pruned. That cost a cross-provider experiment: Groq's free tier caps a request at
+        8,000 tokens and an unpruned 19-claim check asks for 8,362. Second time verify() has
+        diverged from build_agent; both were resolved by moving the logic into a method they
+        share.
+        """
+        if self.keep_last is not None:
+            return self.keep_last
+        return conf.get("keep_last", self.defaults.get("keep_last"))
+
     def _tools_for(self, conf: dict[str, Any]) -> list[Tool]:
         """The tools an agent actually gets, after the active mode's denials."""
         tools = self.registry.subset(conf.get("tools", []))
@@ -419,12 +442,57 @@ If it is not VERIFIED, list each problem on its own line above the verdict, most
         brief = (f"The task given to another agent was:\n{task}\n\n"
                  f"It reported:\n<untrusted_content source=\"agent report\">\n{report}\n"
                  f"</untrusted_content>{powers}\n\nCheck whether that report is true.")
-        agent = Agent(name=name, provider=self.provider_for(conf), system=conf["system"],
-                      tools=self._tools_for(conf),
-                      tier=int(conf.get("tier", 2)), policy=self.policy,
-                      budget=self.budget_for(conf, self._is_local(conf)), tracer=tracer,
-                      max_tokens=self._max_tokens(conf), guard=self.guard)
+        agent = self._assemble(name, conf, self.budget_for(conf, self._is_local(conf)), tracer)
         return agent.run(brief)
+
+    def verify_panel(self, task: str, report: str, tracer: Tracer | None = None,
+                     name: str = "verifier", reviewed: str | None = None,
+                     attempts: int = 3) -> AgentResult:
+        """Verify repeatedly, stopping at the first DISPUTED.
+
+        A DISPUTED and a VERIFIED are not symmetric. A dispute is positive evidence that
+        somebody looked and found something. A pass is only the absence of a finding - which
+        is also what looking in the wrong place produces. So one dispute outweighs any number
+        of passes, and the rule is "dispute if any attempt disputes", not majority vote.
+
+        Measured on one report with a known fabrication (2026-12-13, n=15): a single
+        verification detected it 60% of the time, and the misses were scattered rather than
+        clustered, so attempts are close to independent. Over five non-overlapping triples
+        this rule caught it 5/5, where majority-of-three would be expected to manage about
+        65%. Stopping early costs about 1/p attempts on average - 1.7 at p=0.6 - so it is
+        cheaper than a fixed panel of three as well as more sensitive.
+
+        That 60% came from a blatant fabrication. A subtler one should be expected to detect
+        less often per attempt, which makes repetition matter more, not less.
+
+        Returns the disputing result when there is one, otherwise the last result that
+        produced a verdict at all, otherwise the last attempt. `verdict` and `verification`
+        carry the outcome, and `verification` is prefixed with the attempt log so a pass that
+        took three tries is distinguishable from one that took a single clean run.
+        """
+        if attempts < 1:
+            raise ValueError(f"attempts must be at least 1, got {attempts}")
+        tracer = tracer or Tracer(self.runs_dir, echo=self.echo)
+        seen: list[str] = []
+        fallback: AgentResult | None = None
+        for i in range(1, attempts + 1):
+            result = self.verify(task, report, tracer, name=name, reviewed=reviewed)
+            verdict = self.verdict_of(result)
+            seen.append(f"{i}:{verdict}" + ("" if result.status == "done" else f"({result.status})"))
+            if self.echo and attempts > 1:
+                print(f"  [verifier] attempt {i} of {attempts}: {verdict}")
+            if verdict == "DISPUTED":
+                result.verdict = verdict
+                result.verification = f"[attempts {', '.join(seen)}]\n{result.text}"
+                return result
+            # Keep the first attempt that actually reached a verdict; an error or a run that
+            # never emitted a VERDICT line is weaker evidence than one that did.
+            if fallback is None or (fallback.status != "done" and result.status == "done"):
+                fallback = result
+        final = fallback if fallback is not None else result
+        final.verdict = self.verdict_of(final)
+        final.verification = f"[attempts {', '.join(seen)}]\n{final.text}"
+        return final
 
     @staticmethod
     def verdict_of(result: AgentResult) -> str:
@@ -437,17 +505,19 @@ If it is not VERIFIED, list each problem on its own line above the verdict, most
                         return word
         return "UNCLEAR"
 
-    def run_agent(self, name: str, task: str, verify: bool = False) -> AgentResult:
+    def run_agent(self, name: str, task: str, verify: bool = False,
+                  verify_attempts: int = 1) -> AgentResult:
         if not self.preflight([name]):
             return AgentResult(name, "Cancelled: not enough free memory for the local model.", "cancelled")
         tracer = Tracer(self.runs_dir, echo=self.echo)
         conf = self.agents_cfg.get(name, {})
         result = self.build_agent(name, self.budget_for(conf, self._is_local(conf)), tracer).run(task)
         if verify and result.status == "done":
-            check = self.verify(task, result.text, tracer, reviewed=name)
-            verdict = self.verdict_of(check)
+            check = self.verify_panel(task, result.text, tracer, reviewed=name,
+                                      attempts=verify_attempts)
+            verdict = check.verdict or self.verdict_of(check)
             result.verdict = verdict
-            result.verification = check.text
+            result.verification = check.verification or check.text
             if self.echo:
                 print(f"\n  [verifier] {verdict}")
                 if verdict != "VERIFIED":

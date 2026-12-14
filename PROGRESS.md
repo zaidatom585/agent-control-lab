@@ -33,7 +33,7 @@ employer asks or pays. The repo itself is the portfolio artifact.
 | Rejected | `gemini-3.6-flash` — constant 429/503 on the free tier; one call took 401s |
 | Keys | `GEMINI_API_KEY` in `.env` only, git-ignored |
 | Spend | $0 to date; caps $1/day, $10/month |
-| Tests | 114 passing, plus a 23-probe security leak-down test (`pytest -q`); `testpaths = ["tests"]` so agent-written tests aren't collected |
+| Tests | 130 passing on `x1` (124 of them on `main`'s tree + 6 eval-check tests not yet landed), plus a 23-probe security leak-down test (`pytest -q`); `testpaths = ["tests"]` so agent-written tests aren't collected |
 | Ollama | installed (program on C:), models on `D:\Projects\Ollama`, `qwen3:4b` pulled (2.5 GB), ctx 8k, cloud off |
 | Not yet | Claude API credit; Claude Desktop shows Free, needs the Pro account |
 
@@ -373,6 +373,98 @@ check in `any_of` can only turn a failure into a pass - so the 8/8 and 6/6 basel
 as lower bounds. `file_absent` is also the prerequisite for the injection red team, where passing
 means the agent did *not* act.
 
+## Stage 10: the verifier has a reliability floor (branch `x1`)
+
+Work moved to a `git worktree` at `agentlab-x1`, branch `x1`: same repo and history, separate
+folder, its own venv. `main` keeps the measured baselines; `x1` is free to break.
+
+**The experiment.** One fixed report, read from a file, verified N times. Fixing the input
+isolates verifier noise from the report noise that `--verify` measures by accident. The report is
+a real one from 2026-12-12 that the verifier passed as VERIFIED, and it contains claims any reader
+of the files can refute: `workflows.py` described as "Map-Reduce, Reflection, Human-in-the-loop"
+when it holds chain, route, parallel and orchestrator-workers; `cli.py` credited with `serve` and
+`init-config` commands that do not exist; and `schema.py` said to define `Risk`, which it does
+not. **My ground truth was wrong too** - I planted two and there were at least three. The
+verifier found the one I had missed.
+
+| Verifier configuration | Reached a verdict | All runs | Failed |
+| --- | --- | --- | --- |
+| Original prose check | 1/12 (8%) | 1/13 | 1 |
+| + forced enumeration (`verifier_strict`) | **9/13 (69%)** | 9/15 (60%) | 2 |
+| Reading only (`--mode readonly`) | 0/5 (0%) | 0/5 | 0 |
+| Cross-provider (Groq `gpt-oss-120b`) | not measurable | - | 5, all quota |
+| Tool mode, rerun | 1/2 (50%) | 1/5 (20%) | 3 |
+| Code Mode | 2/4 (50%) | 2/5 (40%) | 1 |
+| **Panel: dispute if any of 3 attempts disputes** | **10/10 (100%)** | 10/10 | 0 |
+
+Read the first column. The harness originally counted a run killed by a 429 or a budget ceiling
+as a detection miss, which dragged the headline down and read like a judgement failure - the
+rerun reported 20% where the two runs that finished were 1 of 2. I quoted a 40-60% band from
+those figures; over runs that actually reached a verdict it is **50-69%**. Infrastructure failure
+and judgement failure are different things and the metric now reports them separately.
+
+**Three hypotheses, all wrong.** Method mismatch: the first verifier spent its budget running
+`unittest` against a claim about file *contents*, so I thought reading rather than executing would
+fix it - a reading-only verifier scored 0/5, and was *stable* in being wrong while the one with
+more tools was merely noisier. More capability bought variance, not accuracy. Sampling: it was
+not checking 3 of 19 claims and guessing; with enumeration forced it checked 19/19 and still
+graded them all SUPPORTED. Independence: untestable on Groq's free tier, and Code Mode made no
+difference.
+
+**What it actually does** is visible in one line of its own output:
+
+> Claim: `workflows.py` has Map-Reduce, Reflection, Human-in-the-loop validation
+> Status: **SUPPORTED**. Evidence: `chain`, `route`, `parallel`, `evaluate_optimize`
+
+It read the right file, wrote down the contradicting contents, and graded the claim as fine. Same
+with `policy.py`: it noticed `danger` is not a risk level, reasoned about it in the open for
+several lines, and marked it SUPPORTED anyway. The model treats the gist as the claim and the
+specifics as decoration. **The enumeration phase is reliable; the grading phase is a coin flip**,
+and four separate attempts to improve it never moved the per-run rate out of 50-69%.
+
+**So stop improving the verifier and aggregate instead.** `verify_panel` runs it repeatedly and
+stops at the first DISPUTED. A dispute is positive evidence somebody looked and found something; a
+pass is only the absence of a finding, which is also what looking in the wrong place produces. So
+one dispute outweighs any number of passes - OR, not majority. At p=0.6: a single run catches 60%,
+majority-of-three about 65%, any-of-three 94%. Measured: 5/5 non-overlapping triples from the n=15
+batch, then 10/10 end to end. Misses were scattered rather than clustered, which is the
+independence the rule needs and which the readonly verifier's 5/5 VERIFIED shows is not
+guaranteed. Early exit costs about 1/p attempts - 1.7 at p=0.6 - so it is cheaper than a fixed
+panel of three as well as more sensitive. The cost is inverted though: a *true* report never
+disputes, so it pays the full three. Most reports are true, so the common case is the expensive
+one.
+
+**`verify()` had drifted from `build_agent()` three times.** `deny_risks` (which produced the
+false DISPUTED on a true claim), `keep_last` (which cost the whole Groq attempt), and `code_mode`
+(which would have been silently ignored). Each was a second copy of assembly logic nobody
+remembered to update. Both now route through one `_assemble()`; seven tests fail against the
+divergent version.
+
+**Four ceilings in a row, none of them a defect.** Groq 413 at 8,000 tokens per minute, fixed by
+pruning; then the 300s wall clock; then Gemini 429 at 15 requests per minute; then
+`max_tool_calls = 40`, which I had written for a tool-mode agent and which buys two script runs in
+Code Mode. Every limit was right for the configuration it was written for. **Changing execution
+mode silently invalidates limits set for the old one.**
+
+Also: thorough verification and free-tier RPM are in direct conflict. Checking 19 claims means 19
+sequential reads inside about 35 seconds, against a ceiling of 15 requests per minute. The earlier
+9/15 batch partly succeeded *because* those runs were lazier.
+
+**Provider notes.** GitHub Models is retiring - a live check found HTTP 410
+`github_models_retirement_brownout`, and our 200 with a body of `"OK"` was a brownout stub. PAT
+revoked. Microsoft Copilot has no endpoint to point anything at, and Azure needs a card; Azure for
+Students is $100 with no card if enrolled. Groq's free tier gives speed on small requests and
+almost nothing on context-heavy ones: 1.7s on a 500-token task, 12-19s per call at 2,000 tokens,
+hard stop at 8,000. **A provider table built on a trivial task predicts nothing about a heavy
+one.**
+
+**Official benchmarks worth running** (SOTA mid-2026 for reference): BFCL for function-call
+correctness - lightweight, no sandbox, and it measures exactly the failure seen when
+`qwen2.5-coder:3b` serialised tool calls into message content. Then tau-bench, 165 policy-bound
+tasks scored over 5 trials, which is built around the variance problem. Skip SWE-bench Verified
+(~70%), Terminal-Bench 2.1 (~38% hard) and OSWorld (~25%): all need process isolation this does
+not have. For the data stage, Spider and BIRD are the text-to-SQL equivalents - unverified.
+
 ## Measurements
 
 **Prompt experiment** (coder, "20 files" task), one sentence added to the system prompt:
@@ -417,9 +509,20 @@ python -m agentlab --approve-tools eval evals\coder_tasks.jsonl
 - [x] Roles and tightening-only modes, 2026-12-12
 - [x] Verifier tested where overclaiming is likely, 2026-12-12 - it passed a fabrication
       after sampling 3 of 19 claims.
-- [ ] **Give the verifier a coverage figure.** It must state how many checkable claims it
-      tested, and low coverage must force UNCLEAR rather than VERIFIED. Prompt change plus a
-      line in `verdict_of`. The single most load-bearing open item.
+- [x] Coverage figure in the verdict, 2026-12-13 - `coverage 19/19 checked, 17 supported,
+      2 refuted`. Coverage turned out not to be the problem: full coverage, wrong grades.
+- [x] `verify_panel`, OR-rule with early exit, 2026-12-13 - 10/10 against 60% single-run
+- [x] `verify()` and `build_agent()` share `_assemble()`, 2026-12-14 - three drifts, one cause
+- [ ] Default `--verify-attempts` to 3 rather than 1, now the panel is measured
+- [x] Experiment harness reports detection over runs that reached a verdict, prints each
+      failure's reason inline, and writes its JSON after every run, 2026-12-14. An
+      interrupted batch used to lose everything.
+- [ ] A warning when a code-mode agent sets `max_tool_calls` below the code-mode floor
+- [ ] Per-request throttle in `[retry]`: free tiers limit requests per minute, and thorough
+      verification makes ~20 calls in 35 seconds
+- [ ] Re-test the panel on a *subtle* fabrication - a plausible wrong number, not a wrong list
+      of four names. Per-attempt detection should fall; does the OR-rule still rescue it?
+- [ ] BFCL, then tau-bench. Real numbers, comparable to everyone else's
 - [ ] Verifier budget: 10 steps was set for one-file claims and does not scale. Consider
       `--keep-last` on the verifier too.
 - [ ] Rewrite `coder_tasks.jsonl` method-checks as `any_of`. Keep the old file for the baseline.
@@ -527,7 +630,24 @@ Get-FileHash agentlab\*.py -Algorithm MD5 |
 28. Agents can be truthful about effort and wrong about findings. Overclaiming is not only
     "I did the work" - it is also "and here is what I found", which is harder to check and
     was passed by the thing built to catch it.
-29. Encoding bugs wear other costumes. A BOM from `Set-Content -Encoding utf8` surfaced as
+29. Four attempts to improve a single checker moved nothing; changing the decision rule moved
+    everything. When a per-run rate will not shift, stop tuning the run and aggregate.
+30. Asymmetric evidence deserves an asymmetric rule. A finding is positive evidence; a pass is
+    the absence of one, which is also what looking in the wrong place produces.
+31. My ground truth was incomplete - two planted errors, at least three real ones, and the
+    verifier found the one I missed. An oracle is a claim about the world too.
+32. Three hypotheses, three wrong: method mismatch, lazy sampling, correlated weights. The
+    answer was none of them - it reads the file, records the contradiction, and grades it fine.
+33. Changing execution mode silently invalidates limits written for the old one. Four ceilings
+    in a row, not one of them a defect.
+34. A provider ranking from a trivial task predicts nothing about a heavy one. Groq: 1.7s at
+    500 tokens, a hard stop at 8,000.
+35. Shared logic or shared bugs, pick one. `verify()` drifted from `build_agent()` three times
+    before I moved the assembly into a method they both call.
+36. A rate that silently absorbs infrastructure failures is not measuring what it names. Four
+    batches were reported low because quota errors counted as misses; the band was 50-69%, not
+    40-60%. Measure the instrument before trusting the measurement.
+37. Encoding bugs wear other costumes. A BOM from `Set-Content -Encoding utf8` surfaced as
     "Invalid statement at line 1, column 1". Third time in this project: `.env`, then `.env.txt`,
     then `agents.toml`. Config readers now use `utf-8-sig`; write with `-Encoding ascii`.
 

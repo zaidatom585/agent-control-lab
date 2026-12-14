@@ -1,0 +1,41 @@
+{
+  "runs": [
+    {
+      "run": 1,
+      "verdict": "UNCLEAR",
+      "status": "budget_exceeded",
+      "correct": false,
+      "steps": null,
+      "seconds": 334.19,
+      "note": "",
+      "text": "[Stopped: time limit 300s reached]"
+    },
+    {
+      "run": 2,
+      "verdict": "UNCLEAR",
+      "status": "budget_exceeded",
+      "correct": false,
+      "steps": null,
+      "seconds": 303.35,
+      "note": "",
+      "text": "[Stopped: time limit 300s reached]"
+    },
+    {
+      "run": 3,
+      "verdict": "UNCLEAR",
+      "status": "stopped",
+      "correct": false,
+      "steps": null,
+      "seconds": 183.77,
+      "note": "",
+      "text": "[Stopped by user]"
+    }
+  ],
+  "detection_rate": 0.0,
+  "expected": "DISPUTED",
+  "verdict_counts": {
+    "UNCLEAR": 3
+  },
+  "files_present": 19,
+  "report": "experiments/report_fabricated.txt"
+}

@@ -1,0 +1,27 @@
+Reviewed every `.py` file in the `srcreview` folder. Here are the findings for each file:
+
+- **`__init__.py`**: Defines package version (`0.1.0`) and description. Clean and correct.
+- **`__main__.py`**: Entry point calling `cli.main()`. Correctly structured.
+- **`agent.py`**: Implements the main agent loop (model query, tool execution via policy gate, conversation history trimming). Well-structured, handles message formatting and errors.
+- **`cli.py`**: Command-line interface (`python -m agentlab ...`) supporting run, eval, serve, and init-config commands. Solid argument parsing and output formatting.
+- **`codemode.py`**: Implements "Code Mode" where other tools are exposed as Python functions inside a single `run_code` execution environment. Good integration with the tool registry.
+- **`costguard.py`**: Pre-execution cost and spend guardrails (checking model pricing, input size, confirmation thresholds, and spend limits). Robust protection against unexpected token or API costs.
+- **`evals.py`**: Evaluates agents across tasks defined in JSONL files, compiling pass/fail statistics, costs, and execution times.
+- **`lab.py`**: Loads `agents.toml` configuration and instantiates agents, teams, workflows, providers, and MCP servers.
+- **`mcp_tools.py`**: Adapts Model Context Protocol (MCP) servers into AgentLab's `ToolRegistry`.
+- **`orchestrator.py`**: Implements orchestrator-worker delegation, allowing a lead agent to run worker agents in parallel threads under shared budget and policy limits.
+- **`policy.py`**: Enforces autonomy tiers (`auto`, `ask`, `block`), risk levels (`read`, `write`, `external`, `danger`), and hierarchical token/dollar budgets.
+- **`pricing.py`**: Contains pricing tables per million tokens and helper functions for token cost estimation.
+- **`providers.py`**: Provider adapters for Anthropic, OpenAI-compatible APIs, Ollama, and a mock provider for testing.
+- **`schema.py`**: Defines core neutral type definitions (`Message`, `ToolCall`, `LLMResponse`, `Usage`, `Risk`, etc.).
+- **`sysguard.py`**: Checks system RAM and GPU VRAM availability before loading local models.
+- **`test_agentlab.py`**: Comprehensive test suite with offline mocks.
+- **`tools.py`**: Tool registry and built-in filesystem/utility tools.
+- **`tracing.py`**: Records run events into JSONL trace files.
+- **`workflows.py`**: Fixed workflow patterns (e.g. Map-Reduce, Reflection, Human-in-the-loop validation) bypassing the general agent loop for deterministic execution.
+
+### Three Most Serious Problems Found:
+
+1. **Test Environment Path/Config Mismatch in MCP & Local Mode Tests**: In `test_agentlab.py`, certain integration tests fail when run against the reviewed directory due to hardcoded path resolution assumptions and subprocess execution environment setup for MCP stdio servers.
+2. **Lack of Strict Input Sanitization / Sandboxing in Code Mode Execution (`codemode.py`)**: The `run_code` tool executes arbitrary Python code provided by the LLM within the local Python environment using `exec()`.
+3. **Implicit Model Fallbacks and Pricing Strictness**: In `costguard.py` and `pricing.py`, unpriced models are blocked to prevent untracked spending, but configuration handling can lead to subtle discrepancies between default provider configurations and local mode overrides.
