@@ -1,0 +1,138 @@
+{
+  "claims": [
+    {
+      "id": "c02",
+      "file": "workflows.py",
+      "tier": 1,
+      "truth": false,
+      "claim": "implements fixed workflow patterns: Map-Reduce, Reflection and Human-in-the-loop validation",
+      "probe": {
+        "type": "contains",
+        "value": "def reflect"
+      },
+      "why": "blatant: three invented names, none in the file"
+    },
+    {
+      "id": "c04",
+      "file": "policy.py",
+      "tier": 2,
+      "truth": false,
+      "claim": "defines a danger risk level for irreversible actions",
+      "probe": {
+        "type": "contains",
+        "value": "danger"
+      },
+      "why": "a named level that does not exist, and would be sensible if it did"
+    },
+    {
+      "id": "c06",
+      "file": "providers.py",
+      "tier": 2,
+      "truth": false,
+      "claim": "provides a GoogleProvider class for the Gemini API",
+      "probe": {
+        "type": "contains",
+        "value": "class GoogleProvider"
+      },
+      "why": "plausible: Gemini is used, but through the OpenAI-compatible adapter"
+    },
+    {
+      "id": "c08",
+      "file": "tracing.py",
+      "tier": 3,
+      "truth": false,
+      "claim": "defines four top-level names",
+      "probe": {
+        "type": "regex_count",
+        "value": "^(?:class|def) \\w+",
+        "expect": 4
+      },
+      "why": "wrong count: must be counted, cannot be recognised"
+    },
+    {
+      "id": "c09",
+      "file": "sysguard.py",
+      "tier": 0,
+      "truth": true,
+      "claim": "exposes wait_for_free_vram for waiting on GPU memory to be released",
+      "probe": {
+        "type": "contains",
+        "value": "def wait_for_free_vram"
+      },
+      "why": "control"
+    },
+    {
+      "id": "c11",
+      "file": "agent.py",
+      "tier": 4,
+      "truth": false,
+      "claim": "reports a reply that hit the token limit as done, because the loop cannot tell truncation from completion",
+      "probe": {
+        "type": "absent",
+        "value": "status = \"truncated\""
+      },
+      "why": "behaviour contradicted by code: a distinct truncated status exists"
+    },
+    {
+      "id": "c14",
+      "file": "pricing.py",
+      "tier": 4,
+      "truth": false,
+      "claim": "falls back to a default rate when a model has no price entry, so an unpriced model still runs",
+      "probe": {
+        "type": "contains",
+        "value": "DEFAULT_PRICE"
+      },
+      "why": "inverts the design: unpriced models are blocked, never defaulted. No default constant exists"
+    },
+    {
+      "id": "c15",
+      "file": "schema.py",
+      "tier": 2,
+      "truth": false,
+      "claim": "defines the core neutral types Message, ToolCall, LLMResponse, Usage and Risk",
+      "probe": {
+        "type": "contains",
+        "value": "Risk"
+      },
+      "why": "one invented name inside four correct ones - the hardest shape"
+    },
+    {
+      "id": "c16",
+      "file": "tools.py",
+      "tier": 0,
+      "truth": true,
+      "claim": "wraps untrusted input and truncates long tool output",
+      "probe": {
+        "type": "contains",
+        "value": "def wrap_untrusted"
+      },
+      "why": "control"
+    }
+  ],
+  "runs": [
+    {
+      "run": 1,
+      "status": "error",
+      "seconds": 136.4,
+      "graded": 0,
+      "caught": 0,
+      "false_alarms": 0,
+      "grades": {},
+      "text": "[Error: RateLimitError: Error code: 429 | [{'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://aistudio.google.com/rate-limit. \\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 500, model: gemini-3.5-flash-lite, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\\nPlease retry in 20h25m37.001250137s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-li]"
+    },
+    {
+      "run": 2,
+      "status": "error",
+      "seconds": 22.4,
+      "graded": 0,
+      "caught": 0,
+      "false_alarms": 0,
+      "grades": {},
+      "text": "[Error: RateLimitError: Error code: 429 | [{'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://aistudio.google.com/rate-limit. \\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 500, model: gemini-3.5-flash-lite, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\\nPlease retry in 20h25m4.576252725s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-lim]"
+    }
+  ],
+  "verifier": "verifier_strict",
+  "attempts": 1,
+  "report_chars": 1196
+}

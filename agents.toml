@@ -49,6 +49,8 @@ min_interval_seconds = 4.5
 "qwen/qwen3.8-27b" = [0.0, 0.0]
 "z-ai/glm-5.3-flash" = [0.0, 0.0]
 "moonshotai/kimi-k3.1-pro" = [0.0, 0.0]
+"minimaxai/minimax-m3.1-flash" = [0.0, 0.0]
+"openai/gpt-oss-20b" = [0.0, 0.0]
 # ---------------------------------------------------------------------------
 # Your machine: Acer Predator, RTX 2060 (6 GB VRAM), 16 GB RAM, Windows 10.
 # Local models run free on the GPU through Ollama; these settings keep them inside 6 GB.
@@ -205,6 +207,8 @@ max_cost_usd = 1.00
 max_seconds = 900
 
 [agents.verifier_strict]
+provider = "nvidia"
+model = "minimaxai/minimax-m3.1-flash"
 code_mode = true
 max_seconds = 900
 tools = ["list_files", "read_file"]
@@ -251,3 +255,5 @@ reporting a limit, not a result."""
 
 
 
+
+# (put these under [prices])

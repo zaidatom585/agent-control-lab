@@ -23,3 +23,11 @@ checks_v*/
 before.csv
 after.csv
 
+
+# scratch patches and experiment workspaces
+patch_*.py
+fix_*.py
+unpin_*.py
+revert_*.py
+workspace/
+
