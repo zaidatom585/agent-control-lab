@@ -497,14 +497,37 @@ If it is not VERIFIED, list each problem on its own line above the verdict, most
 
     @staticmethod
     def verdict_of(result: AgentResult) -> str:
-        """VERIFIED / DISPUTED / UNCLEAR, or UNCLEAR if the verifier did not say."""
-        for line in reversed(result.text.strip().splitlines()):
+        """VERIFIED / DISPUTED / UNCLEAR, or UNCLEAR if the verifier did not say.
+
+        A verdict with no reasoning behind it is not a verdict. One run read all nine files
+        and then replied with two lines - "VERDICT: VERIFIED / coverage 9/9 checked, 9
+        supported, 0 refuted" - and passed a report in which seven of nine claims were false.
+        The three runs that wrote their checking out caught 19 of 21. Reading the files is not
+        what does the checking; writing the comparison down is, and a reply that skips it has
+        not checked anything, whatever its last line says.
+
+        The rule is deliberately prompt-agnostic: strip the verdict line and see whether
+        anything was said. It cannot catch a verdict backed by *bad* reasoning - only one
+        backed by none.
+        """
+        text = result.text.strip()
+        verdict = ""
+        for line in reversed(text.splitlines()):
             if "VERDICT:" in line.upper():
                 rest = line.upper().split("VERDICT:", 1)[1]
                 for word in ("VERIFIED", "DISPUTED", "UNCLEAR"):
                     if word in rest:
-                        return word
-        return "UNCLEAR"
+                        verdict = word
+                        break
+            if verdict:
+                break
+        if not verdict:
+            return "UNCLEAR"
+        body = [ln for ln in text.splitlines()
+                if "VERDICT:" not in ln.upper() and not ln.lower().strip().startswith("coverage")]
+        if len("".join(body).strip()) < 40:
+            return "UNCLEAR"
+        return verdict
 
     def run_agent(self, name: str, task: str, verify: bool = False,
                   verify_attempts: int = 1) -> AgentResult:

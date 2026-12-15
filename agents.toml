@@ -179,7 +179,6 @@ answer the task, and save short notes with source URLs to notes/<topic>.md. Say 
 [agents.coder_code]
 provider = "ollama"
 model = "qwen3:4b"
-code_mode = true
 tools = ["list_files", "read_file", "write_file", "run_python"]
 tier = 1
 max_steps = 12
@@ -207,9 +206,6 @@ max_cost_usd = 1.00
 max_seconds = 900
 
 [agents.verifier_strict]
-provider = "nvidia"
-model = "minimaxai/minimax-m3.1-flash"
-code_mode = true
 max_seconds = 900
 tools = ["list_files", "read_file"]
 tier = 1

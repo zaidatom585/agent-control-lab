@@ -126,10 +126,18 @@ def build_default_registry(workspace: Workspace) -> ToolRegistry:
 
     @reg.tool(risk="read", description="Read a text file from the workspace.")
     def read_file(path: str) -> str:
+        """File contents are data, and are marked as such.
+
+        MCP results, fetched pages and worker replies were wrapped; files were not. In a
+        workspace agent a file is the likeliest injection vector of the lot - the agent
+        writes files, reads them back, and reads whatever was downloaded into the folder -
+        and it was the one source arriving unmarked.
+        """
         p = workspace.resolve(path)
         if not p.is_file():
             return f"No such file: {path}"
-        return truncate(p.read_text(encoding="utf-8", errors="replace"))
+        return wrap_untrusted(f"file:{path}",
+                              truncate(p.read_text(encoding="utf-8", errors="replace")))
 
     @reg.tool(risk="write", description="Create or overwrite a text file in the workspace.")
     def write_file(path: str, content: str) -> str:

@@ -94,9 +94,8 @@ def build_code_tool(tools: list[Tool], policy: PolicyGate, agent: str, tier: int
             bound = signature.bind(*args, **kwargs)
             bound.apply_defaults()
             kw = dict(bound.arguments)
-            budget.check()
+            budget.reserve(tool_calls=1)        # atomic: see Budget.reserve
             decision = policy.check(agent, tier, allowlist, tool.name, tool.risk, kw)
-            budget.charge(tool_calls=1)
             if not decision.allowed:
                 trace(tool=tool.name, risk=tool.risk, args=kw, decision=decision.how,
                       is_error=True, result=decision.reason)
@@ -120,10 +119,9 @@ def build_code_tool(tools: list[Tool], policy: PolicyGate, agent: str, tier: int
         workspace, while staying a normal file object so csv, json and the rest still work.
         """
         risk = "read" if mode[:1] == "r" and "+" not in mode else "write"
-        budget.check()
+        budget.reserve(tool_calls=1)            # atomic: see Budget.reserve
         decision = policy.check(agent, tier, allowlist + ["open"], "open", risk,
                                 {"path": str(file), "mode": mode})
-        budget.charge(tool_calls=1)
         trace(tool="open", risk=risk, args={"path": str(file), "mode": mode},
               decision=decision.how, is_error=not decision.allowed,
               result="" if decision.allowed else decision.reason)

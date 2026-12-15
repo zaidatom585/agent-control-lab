@@ -80,7 +80,10 @@ class Agent:
         try:
             while True:
                 self.budget.start_step()   # per-step tool-call count starts fresh
-                self.budget.check()
+                # Reserve the step before spending it. check()-then-charge() let every worker
+                # in flight pass before any of them charged; on a shared team pool that cost
+                # one extra call per parallel worker.
+                self.budget.reserve(steps=1)
                 sent = self._pruned(messages)
                 if self.guard:
                     self.guard.before_call(self.name, self.provider.model, self.system, sent, specs,
@@ -88,7 +91,10 @@ class Agent:
                 t0 = time.monotonic()
                 resp = self.provider.chat(self.system, sent, specs, max_tokens=self.max_tokens)
                 cost = cost_usd(resp.model or self.provider.model, resp.usage)
-                self.budget.charge(steps=1, cost=cost)
+                # The step is already reserved; cost is only knowable afterwards, so it is
+                # charged here and enforced on the next reservation. A cost cap can therefore
+                # still be passed by up to one call per worker in flight.
+                self.budget.charge(cost=cost)
                 if self.guard:
                     self.guard.after_call(self.name, resp.model or self.provider.model, resp.usage, cost)
                 self.tracer.event("llm_call", self.name, model=resp.model or self.provider.model,
@@ -171,6 +177,9 @@ class Agent:
     def _run_tool(self, tc) -> Message:
         tool = self.tools.get(tc.name)
         risk = tool.risk if tool else "unknown"
+        # Before the tool runs, not after: a call charged on completion has already happened,
+        # and on a shared pool several workers could each be mid-call past the cap.
+        self.budget.reserve(tool_calls=1)
         decision = self.policy.check(self.name, self.tier, list(self.tools), tc.name, risk if tool else "read",
                                      tc.args)
         is_error = False
@@ -183,7 +192,6 @@ class Agent:
                 result, is_error = f"Bad arguments for {tc.name}: {e}", True
             except Exception as e:
                 result, is_error = f"Error: {type(e).__name__}: {e}", True
-        self.budget.charge(tool_calls=1)
         self.tracer.event("tool_call", self.name, tool=tc.name, risk=risk, args=tc.args,
                           decision=decision.how, is_error=is_error, result=truncate(result, 2000))
         return {"role": "tool", "tool_call_id": tc.id, "name": tc.name, "content": result, "is_error": is_error}

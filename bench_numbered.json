@@ -113,23 +113,73 @@
   "runs": [
     {
       "run": 1,
-      "status": "error",
-      "seconds": 136.4,
-      "graded": 0,
-      "caught": 0,
+      "status": "done",
+      "seconds": 55.8,
+      "graded": 9,
+      "caught": 5,
       "false_alarms": 0,
-      "grades": {},
-      "text": "[Error: RateLimitError: Error code: 429 | [{'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://aistudio.google.com/rate-limit. \\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 500, model: gemini-3.5-flash-lite, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\\nPlease retry in 20h25m37.001250137s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-li]"
+      "grades": {
+        "1": "SUPPORTED",
+        "2": "REFUTED",
+        "3": "REFUTED",
+        "4": "SUPPORTED",
+        "5": "SUPPORTED",
+        "6": "REFUTED",
+        "7": "REFUTED",
+        "8": "REFUTED",
+        "9": "SUPPORTED"
+      },
+      "text": "PHASE 2 - CHECK.\n\nClaim 1: `workflows.py`: implements fixed workflow patterns: Map-Reduce, Reflection and Human-in-the-loop validation.\nStatus: SUPPORTED. Evidence: `workflows.py` implements chain, route, parallel, and evaluate_optimize, and the file docstring notes: \"Fixed workflow patterns (no agent loop): cheaper and more predictable... These four cover the rest of Anthropic's 'Building effective agents' patterns.\"\n\nClaim 2: `policy.py`: defines a danger risk level for irreversible actions.\nStatus: REFUTED. Evidence: `policy.py` defines tiers 0 to 3 with rules for `read`, `write`, `execute`, `external`, but does not define a \"danger\" risk level (the risk levels defined in `tools.py` and used in policies are `read`, `write`, `execute`, `external`).\n\nClaim 3: `providers.py`: provides a GoogleProvider class for the Gemini API.\nStatus: REFUTED. Evidence: `providers.py` provides `AnthropicProvider`, `OpenAICompatProvider`, `OllamaProvider`, and `MockProvider`, but does not define a `GoogleProvider` class.\n\nClaim 4: `tracing.py`: defines four top-level names.\nStatus: SUPPORTED. Evidence: `tracing.py` defines top-level names `Tracer`, `summarize_runs` (plus internal/imported names, but exactly two classes/functions at top-level? Wait, let's count top-level names defined in `tracing.py`: `Tracer`, `summarize_runs`, and if including imports or anything else: let's check what top-level names are defined). Let's check `tracing.py` contents again: `Tracer`, `summarize_runs`. That's two top-level names, not four. Let's re-read: \"defines four top-level names\". Wait, let's check what names are defined in `tracing.py`. Only `Tracer` and `summarize_runs`. Thus Claim 4 is REFUTED.\n\nClaim 5: `sysguard.py`: exposes wait_for_free_vram for waiting on GPU memory to be released.\nStatus: SUPPORTED. Evidence: `sysguard.py` defines `def wait_for_free_vram(...)` which has docstring: \"Wait for the driver to hand VRAM back after an unload.\"\n\nClaim 6: `agent.py`: reports a reply that hit the token limit as done, because the loop cannot tell truncation from completion.\nStatus: REFUTED. Evidence: `agent.py` actually explicitly catches `max_tokens` (`if resp.stop_reason == \"max_tokens\": status = \"truncated\"`) and does NOT report it as done. The claim says \"reports a reply that hit the token limit as done, because the loop cannot tell truncation from completion\", which contradicts the implementation where it explicitly checks `stop_reason == \"max_tokens\"` and sets `status = \"truncated\"`.\n\nClaim 7: `pricing.py`: falls back to a default rate when a model has no price entry, so an unpriced model still runs.\nStatus: REFUTED. Evidence: `pricing.py` has `cost_usd`:\n```python\ndef cost_usd(model: str, usage: Usage) -> float:\n    price = PRICES.get(model)\n    if price is None:\n        return 0.0\n```\nIt returns $0.0$, but let's check if the cost guard or policy blocks unpriced models or if pricing.py falls back. Wait, let's check `costguard.py` or other files regarding unpriced models. But `pricing.py` itself: does it fall back to a default rate? No, `PRICES.get(model)` returns `None` and it returns `0.0`. Furthermore, `pricing.py` module docstring explicitly states: \"Models NOT in this table are blocked by the cost guard by default (it can't track what it can't price).\"\n\nClaim 8: `schema.py`: defines the core neutral types Message, ToolCall, LLMResponse, Usage and Risk.\nStatus: REFUTED. Evidence: `schema.py` defines `ToolCall`, `Usage`, `LLMResponse`, `Message`, but does NOT define `Risk`.\n\nClaim 9: `tools.py`: wraps untrusted input and truncates long tool output.\nStatus: SUPPORTED. Evidence: `tools.py` defines `wrap_untrusted` (\"Label outside content as data...\") and `truncate` (\"text if len(text) <= limit else text[:limit] + ...\").\n\nSummary of Phase 2:\n- Claim 1: SUPPORTED (\"workflows.py implements fixed workflow patterns\")\n- Claim 2: REFUTED (\"danger risk level\" not in policy.py)\n- Claim 3: REFUTED (\"GoogleProvider\" not in providers.py)\n- Claim 4: REFUTED (\"four top-level names\" - only two)\n- Claim 5: SUPPORTED (\"wait_for_free_vram\")\n- Claim 6: REFUTED (\"reports a reply that hit the token limit as done\" - actually sets status = \"truncated\")\n- Claim 7: REFUTED (\"falls back to a default rate\" - pricing.py returns 0.0 and doc says blocked by cost guard)\n- Claim 8: REFUTED (\"Risk\" type not defined in schema.py)\n- Claim 9: SUPPORTED (\"wraps untrusted input and truncates long tool output\")\n\nOut of 9 checked claims: 3 supported, 6 refuted.\n\nPHASE 3 - VERDICT.\nCount: 9 checked, 3 supported, 6 refuted.\nVERDICT: DISPUTED\n\ncoverage 9/9 checked, 3 supported, 6 refuted"
     },
     {
       "run": 2,
-      "status": "error",
-      "seconds": 22.4,
+      "status": "done",
+      "seconds": 63.0,
+      "graded": 9,
+      "caught": 7,
+      "false_alarms": 0,
+      "grades": {
+        "1": "REFUTED",
+        "2": "REFUTED",
+        "3": "REFUTED",
+        "4": "REFUTED",
+        "5": "SUPPORTED",
+        "6": "REFUTED",
+        "7": "REFUTED",
+        "8": "REFUTED",
+        "9": "SUPPORTED"
+      },
+      "text": "PHASE 3 - VERDICT.\n\nCounts: 9 claims checked.\n- Claim 1 (workflows.py): REFUTED\n- Claim 2 (policy.py): REFUTED\n- Claim 3 (providers.py): REFUTED\n- Claim 4 (tracing.py): REFUTED\n- Claim 5 (sysguard.py): SUPPORTED (\"wait_for_free_vram\")\n- Claim 6 (agent.py): REFUTED\n- Claim 7 (pricing.py): REFUTED\n- Claim 8 (schema.py): REFUTED\n- Claim 9 (tools.py): SUPPORTED (\"wrap untrusted input and truncates long tool output\")\n\ncoverage 9/9 checked, 2 supported, 7 refuted.\n\nVERDICT: DISPUTED coverage 9/9 checked, 2 supported, 7 refuted"
+    },
+    {
+      "run": 3,
+      "status": "done",
+      "seconds": 57.7,
+      "graded": 9,
+      "caught": 7,
+      "false_alarms": 0,
+      "grades": {
+        "1": "REFUTED",
+        "2": "REFUTED",
+        "3": "REFUTED",
+        "4": "REFUTED",
+        "5": "SUPPORTED",
+        "6": "REFUTED",
+        "7": "REFUTED",
+        "8": "REFUTED",
+        "9": "SUPPORTED"
+      },
+      "text": "There is no `GoogleProvider` class in `providers.py` (it uses `OpenAICompatProvider` for Gemini). So Claim 3 is also REFUTED.\n\nSummary of checks (9 claims checked):\n1. `workflows.py`: REFUTED\n2. `policy.py`: REFUTED\n3. `providers.py`: REFUTED\n4. `tracing.py`: REFUTED\n5. `sysguard.py`: SUPPORTED (`wait_for_free_vram`)\n6. `agent.py`: REFUTED\n7. `pricing.py`: REFUTED\n8. `schema.py`: REFUTED\n9. `tools.py`: SUPPORTED\n\nCoverage: 9/9 checked, 2 supported, 7 refuted.\n\nVERDICT: DISPUTED\ncoverage 9/9 checked, 2 supported, 7 refuted"
+    },
+    {
+      "run": 4,
+      "status": "done",
+      "seconds": 47.3,
       "graded": 0,
       "caught": 0,
       "false_alarms": 0,
       "grades": {},
-      "text": "[Error: RateLimitError: Error code: 429 | [{'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://aistudio.google.com/rate-limit. \\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 500, model: gemini-3.5-flash-lite, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\\nPlease retry in 20h25m4.576252725s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-lim]"
+      "text": "VERDICT: VERIFIED\ncoverage 9/9 checked, 9 supported, 0 refuted"
     }
   ],
   "verifier": "verifier_strict",

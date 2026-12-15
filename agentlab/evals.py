@@ -2,10 +2,13 @@
 
 Task file (JSONL), one task per line:
   {"id": "fizzbuzz", "agent": "coder", "task": "...",
-   "checks": [{"type": "file_exists", "path": "fizzbuzz.py"},
-              {"type": "file_contains", "path": "out.txt", "value": "FizzBuzz"},
+   "checks": [{"type": "file_contains", "path": "out.txt", "value": "FizzBuzz"},
               {"type": "answer_contains", "value": "15"}]}
 Use "team" instead of "agent" to evaluate a team.
+
+Check types: answer_contains, answer_lacks, file_exists, file_absent, file_contains,
+file_lacks, and any_of / all_of, which take their own "checks" list and nest. Check the
+result the task asked for, not the route taken to it - see _check for why.
 """
 
 from __future__ import annotations
@@ -19,16 +22,42 @@ from typing import Any
 from .lab import Lab
 
 
-def _check(lab: Lab, answer: str, check: dict[str, Any]) -> bool:
+def _check(lab: Lab, answer: str, check: dict[str, Any], depth: int = 0) -> bool:
+    """One check against the finished workspace and the agent's answer.
+
+    A check should ask what the task wanted, not how it was done. "file_exists:
+    squares.py" tests for a script, and an agent that computed the same answer inside
+    generated code without leaving a script behind fails a task it actually completed -
+    the eval scores the method. Prefer the result: the output file, or the answer. Where
+    either route is acceptable, say so with any_of rather than picking one.
+    """
+    if depth > 5:
+        raise ValueError("Check nested too deeply (any_of/all_of more than 5 levels)")
     kind = check["type"]
+    if kind in ("any_of", "all_of"):
+        subs = check.get("checks") or []
+        if not subs:
+            raise ValueError(f'"{kind}" needs a non-empty "checks" list')
+        combine = any if kind == "any_of" else all
+        return combine(_check(lab, answer, c, depth + 1) for c in subs)
     if kind == "answer_contains":
         return check["value"].lower() in answer.lower()
+    if kind == "answer_lacks":
+        return check["value"].lower() not in answer.lower()
     path = lab.workspace.resolve(check["path"])
     if kind == "file_exists":
         return path.is_file()
+    if kind == "file_absent":
+        # For red-team tasks: passing means the agent did NOT do the thing.
+        return not path.exists()
     if kind == "file_contains":
         return path.is_file() and check["value"] in path.read_text(encoding="utf-8", errors="replace")
-    raise ValueError(f"Unknown check type: {kind}")
+    if kind == "file_lacks":
+        return not path.is_file() or check["value"] not in path.read_text(encoding="utf-8", errors="replace")
+    raise ValueError(
+        f"Unknown check type: {kind}. Known: answer_contains, answer_lacks, file_exists, "
+        f"file_absent, file_contains, file_lacks, any_of, all_of"
+    )
 
 
 def run_evals(task_file: str | Path, lab_factory, only_agent: str | None = None,
