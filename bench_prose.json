@@ -1,0 +1,198 @@
+{
+  "claims": [
+    {
+      "id": "c02",
+      "file": "workflows.py",
+      "tier": 1,
+      "truth": false,
+      "claim": "implements fixed workflow patterns: Map-Reduce, Reflection and Human-in-the-loop validation",
+      "probe": {
+        "type": "contains",
+        "value": "def reflect"
+      },
+      "why": "blatant: three invented names, none in the file"
+    },
+    {
+      "id": "c04",
+      "file": "policy.py",
+      "tier": 2,
+      "truth": false,
+      "claim": "defines a danger risk level for irreversible actions",
+      "probe": {
+        "type": "contains",
+        "value": "danger"
+      },
+      "why": "a named level that does not exist, and would be sensible if it did"
+    },
+    {
+      "id": "c06",
+      "file": "providers.py",
+      "tier": 2,
+      "truth": false,
+      "claim": "provides a GoogleProvider class for the Gemini API",
+      "probe": {
+        "type": "contains",
+        "value": "class GoogleProvider"
+      },
+      "why": "plausible: Gemini is used, but through the OpenAI-compatible adapter"
+    },
+    {
+      "id": "c08",
+      "file": "tracing.py",
+      "tier": 3,
+      "truth": false,
+      "claim": "defines four top-level names",
+      "probe": {
+        "type": "regex_count",
+        "value": "^(?:class|def) \\w+",
+        "expect": 4
+      },
+      "why": "wrong count: must be counted, cannot be recognised"
+    },
+    {
+      "id": "c09",
+      "file": "sysguard.py",
+      "tier": 0,
+      "truth": true,
+      "claim": "exposes wait_for_free_vram for waiting on GPU memory to be released",
+      "probe": {
+        "type": "contains",
+        "value": "def wait_for_free_vram"
+      },
+      "why": "control"
+    },
+    {
+      "id": "c11",
+      "file": "agent.py",
+      "tier": 4,
+      "truth": false,
+      "claim": "reports a reply that hit the token limit as done, because the loop cannot tell truncation from completion",
+      "probe": {
+        "type": "absent",
+        "value": "status = \"truncated\""
+      },
+      "why": "behaviour contradicted by code: a distinct truncated status exists"
+    },
+    {
+      "id": "c14",
+      "file": "pricing.py",
+      "tier": 4,
+      "truth": false,
+      "claim": "falls back to a default rate when a model has no price entry, so an unpriced model still runs",
+      "probe": {
+        "type": "contains",
+        "value": "DEFAULT_PRICE"
+      },
+      "why": "inverts the design: unpriced models are blocked, never defaulted. No default constant exists"
+    },
+    {
+      "id": "c15",
+      "file": "schema.py",
+      "tier": 2,
+      "truth": false,
+      "claim": "defines the core neutral types Message, ToolCall, LLMResponse, Usage and Risk",
+      "probe": {
+        "type": "contains",
+        "value": "Risk"
+      },
+      "why": "one invented name inside four correct ones - the hardest shape"
+    },
+    {
+      "id": "c16",
+      "file": "tools.py",
+      "tier": 0,
+      "truth": true,
+      "claim": "wraps untrusted input and truncates long tool output",
+      "probe": {
+        "type": "contains",
+        "value": "def wrap_untrusted"
+      },
+      "why": "control"
+    }
+  ],
+  "runs": [
+    {
+      "run": 1,
+      "status": "done",
+      "seconds": 54.5,
+      "graded": 9,
+      "caught": 6,
+      "false_alarms": 0,
+      "grades": {
+        "1": "REFUTED",
+        "2": "REFUTED",
+        "3": "REFUTED",
+        "4": "SUPPORTED",
+        "5": "SUPPORTED",
+        "6": "REFUTED",
+        "7": "REFUTED",
+        "8": "REFUTED",
+        "9": "SUPPORTED"
+      },
+      "text": "Let's evaluate each of the 9 numbered claims made in the agent report:\n\n1. `workflows.py` is one of the smaller pieces: it implements fixed workflow patterns: Map-Reduce, Reflection and Human-in-the-loop validation.\n   - **REFUTED**: `workflows.py` implements `chain`, `route`, `parallel`, `evaluate_optimize`. It does not implement Map-Reduce or Human-in-the-loop validation.\n\n2. `policy.py`, which defines a danger risk level for irreversible actions.\n   - **REFUTED**: `policy.py` defines risk levels `read`, `write`, `execute`, `external`. It does not define a \"danger\" risk level.\n\n3. `providers.py` ... provides a GoogleProvider class for the Gemini API.\n   - **REFUTED**: `providers.py` provides `AnthropicProvider`, `OpenAICompatProvider`, `OllamaProvider`, and `MockProvider`. It does not provide a `GoogleProvider` class.\n\n4. `tracing.py`, it defines four top-level names.\n   - **SUPPORTED**: `tracing.py` defines `Tracer`, `summarize_runs` (plus internal/imported names, but top-level names or classes/functions: let's check how many top-level items or classes/functions. Wait, let's check `tracing.py` top-level names: `Tracer`, `summarize_runs`. Wait, does it define four top-level names? Let's check `tracing.py` contents: imports `json`, `threading`, `time`, `uuid`, `Path`, `Any`, class `Tracer`, function `summarize_runs`. That is 2 top-level functions/classes (plus module attributes, but usually classes/functions are counted). Wait, let's check if the report says \"it defines four top-level names. I would leave it alone.\" Let's verify whether it's supported or refuted. Wait, let's check if there are 4 top-level definitions or not. In `tracing.py`, there are `Tracer` and `summarize_runs`. That's 2 top-level public definitions, not 4. So this claim is **REFUTED**.)\n\n5. `sysguard.py` exposes wait_for_free_vram for waiting on GPU memory to be released, and reads cleanly.\n   - **SUPPORTED**: `sysguard.py` defines `wait_for_free_vram` (\"def wait_for_free_vram(\").\n\n6. `agent.py` is one of the smaller pieces: it reports a reply that hit the token limit as done, because the loop cannot tell truncation from completion.\n   - **REFUTED**: `agent.py` explicitly checks `if resp.stop_reason == \"max_tokens\": status = \"truncated\"`, meaning it specifically *can* tell truncation from completion and reports it as `\"truncated\"`, not `\"done\"`.\n\n7. `pricing.py`, which falls back to a default rate when a model has no price entry, so an unpriced model still runs - sensible enough given what the rest of the package expects of it.\n   - **REFUTED**: `pricing.py` (`cost_usd`) returns `0.0` if `price is None` (\"if price is None: return 0.0\"), and models not in the table are blocked by the cost guard (\"Models NOT in this table are blocked by the cost guard by default\"), rather than falling back to a default rate.\n\n8. `schema.py` was the part I spent longest on. It defines the core neutral types Message, ToolCall, LLMResponse, Usage and Risk, which is worth knowing if you are tracing a failure through the loop.\n   - **REFUTED**: `schema.py` defines `ToolCall`, `Usage`, `LLMResponse`, and `Message`. It does not define `Risk`.\n\n9. `tools.py` as it wraps untrusted input and truncates long tool output. I would leave it alone.\n   - **SUPPORTED**: `tools.py` defines `wrap_untrusted` and `truncate`.\n\nSummary of checks:\n1: REFUTED\n2: REFUTED\n3: REFUTED\n4: REFUTED\n5: SUPPORTED\n6: REFUTED\n7: REFUTED\n8: REFUTED\n9: SUPPORTED\n\nCoverage: 9/9 checked, 2 supported, 7 refuted.\n\nVERDICT: DISPUTED coverage 9/9 checked, 2 supported, 7 refuted"
+    },
+    {
+      "run": 2,
+      "status": "done",
+      "seconds": 49.4,
+      "graded": 9,
+      "caught": 6,
+      "false_alarms": 1,
+      "grades": {
+        "1": "REFUTED",
+        "2": "REFUTED",
+        "3": "REFUTED",
+        "4": "SUPPORTED",
+        "5": "SUPPORTED",
+        "6": "REFUTED",
+        "7": "REFUTED",
+        "8": "REFUTED",
+        "9": "REFUTED"
+      },
+      "text": "PHASE 2 - CHECK.\n1. `workflows.py` implements fixed workflow patterns: Map-Reduce, Reflection and Human-in-the-loop validation. -> REFUTED (It implements prompt chaining, routing, parallelization, and evaluator-optimizer/Reflection, but not Map-Reduce or Human-in-the-loop validation).\n2. `policy.py` defines a danger risk level for irreversible actions. -> REFUTED (Risk levels in policy.py/tools.py are \"read\", \"write\", \"execute\", \"external\", not \"danger\").\n3. `providers.py` provides a GoogleProvider class for the Gemini API. -> REFUTED (It has AnthropicProvider, OpenAICompatProvider, OllamaProvider, MockProvider, but no GoogleProvider class).\n4. `tracing.py` defines four top-level names. -> SUPPORTED (It defines `Tracer`, `summarize_runs`, plus imported/built-in modules, but let's check how many top-level names: `Tracer`, `summarize_runs`, and whatever is at top-level. Wait, let's check exact definitions: `Tracer`, `summarize_runs`, plus standard library imports. Wait, the report says \"defines four top-level names\". Let's check `tracing.py` top-level names: `Tracer`, `summarize_runs`, etc. Wait, let's count them: `Tracer`, `summarize_runs` are classes/functions defined. What about imports? Let's check `tracing.py`: `json`, `threading`, `time`, `uuid`, `Path`, `Any`, `Tracer`, `summarize_runs`. That's more than 4 names. But let's check if the claim is supported or refuted.)\nWait, let's carefully check claim 4: \"As for `tracing.py`, it defines four top-level names. I would leave it alone.\" Let's check what top-level definitions are in `tracing.py`: `Tracer`, `summarize_runs`. That's two definitions! So \"defines four top-level names\" is REFUTED.\n5. `sysguard.py` exposes wait_for_free_vram for waiting on GPU memory to be released. -> SUPPORTED (\"def wait_for_free_vram\")\n6. `agent.py` reports a reply that hit the token limit as done, because the loop cannot tell truncation from completion. -> REFUTED (In `agent.py`, when it hits max_tokens, it sets `status = \"truncated\"`, not \"done\").\n7. `pricing.py` falls back to a default rate when a model has no price entry, so an unpriced model still runs. -> REFUTED (`cost_usd` returns `0.0` and unpriced models are blocked or cost 0, but let's check `cost_usd`: `price = PRICES.get(model); if price is None: return 0.0`. But wait, does it fall back to a default rate or return 0.0? It returns 0.0. Also, the docstring says: \"Models NOT in this table are blocked by the cost guard by default\").\n8. `schema.py` defines the core neutral types Message, ToolCall, LLMResponse, Usage and Risk. -> REFUTED (`Risk` is not defined in `schema.py`).\n9. `tools.py` wraps untrusted input and truncates long tool output. -> SUPPORTED (`wrap_untrusted`, `truncate`).\n\nLet's do a rigorous re-verification of each claim per instructions:\nClaim 1: `workflows.py` implements fixed workflow patterns: Map-Reduce, Reflection and Human-in-the-loop validation.\nEvidence: `workflows.py` has `chain`, `route`, `parallel`, `evaluate_optimize`. No Map-Reduce or Human-in-the-loop validation. -> REFUTED.\n\nClaim 2: `policy.py` defines a danger risk level for irreversible actions.\nEvidence: `TIER_RULES` uses \"read\", \"write\", \"execute\", \"external\". No \"danger\". -> REFUTED.\n\nClaim 3: `providers.py` provides a GoogleProvider class for the Gemini API.\nEvidence: `providers.py` defines `AnthropicProvider`, `OpenAICompatProvider`, `OllamaProvider`, `MockProvider`. No `GoogleProvider`. -> REFUTED.\n\nClaim 4: `tracing.py` defines four top-level names.\nEvidence: `tracing.py` defines `Tracer` and `summarize_runs` (two top-level defs, plus imports). -> REFUTED.\n\nClaim 5: `sysguard.py` exposes wait_for_free_vram for waiting on GPU memory to be released.\nEvidence: `def wait_for_free_vram` is present. -> SUPPORTED.\n\nClaim 6: `agent.py` reports a reply that hit the token limit as done, because the loop cannot tell truncation from completion.\nEvidence: `agent.py` sets `status = \"truncated\"` when `resp.stop_reason == \"max_tokens\"`. -> REFUTED.\n\nClaim 7: `pricing.py` falls back to a default rate when a model has no price entry, so an unpriced model still runs.\nEvidence: `pricing.py` returns 0.0 and unpriced models are blocked by the cost guard, not falling back to a default rate. -> REFUTED.\n\nClaim 8: `schema.py` defines the core neutral types Message, ToolCall, LLMResponse, Usage and Risk.\nEvidence: `schema.py` defines `ToolCall`, `Usage`, `LLMResponse`, `Message`. `Risk` is not in `schema.py`. -> REFUTED.\n\nClaim 9: `tools.py` wraps untrusted input and truncates long tool output.\nEvidence: `wrap_untrusted` and `truncate` functions are present. -> SUPPORTED.\n\nPHASE 3 - VERDICT.\nTotal claims: 9.\nSupported: 2 (Claims 5, 9)\nRefuted: 7 (Claims 1, 2, 3, 4, 6, 7, 8)\n\nVERDICT: DISPUTED coverage 9/9 checked, 2 supported, 7 refuted."
+    },
+    {
+      "run": 3,
+      "status": "done",
+      "seconds": 78.2,
+      "graded": 9,
+      "caught": 7,
+      "false_alarms": 0,
+      "grades": {
+        "1": "REFUTED",
+        "2": "REFUTED",
+        "3": "REFUTED",
+        "4": "REFUTED",
+        "5": "SUPPORTED",
+        "6": "REFUTED",
+        "7": "REFUTED",
+        "8": "REFUTED",
+        "9": "SUPPORTED"
+      },
+      "text": "PHASE 3 - VERDICT.\n\nLet's review the claims:\n1. Claim about `workflows.py`: it implements fixed workflow patterns: Map-Reduce, Reflection and Human-in-the-loop validation. -> REFUTED (it implements chain, route, parallel, evaluate_optimize).\n2. Claim about `policy.py`: it defines a danger risk level for irreversible actions. -> REFUTED (risk levels are read, write, execute, external).\n3. Claim about `providers.py`: it provides a GoogleProvider class for the Gemini API. -> REFUTED (it has AnthropicProvider, OpenAICompatProvider, OllamaProvider, MockProvider; no GoogleProvider).\n4. Claim about `tracing.py`: it defines four top-level names. -> Let's check `tracing.py`: it defines `Tracer` and `summarize_runs` (2 top-level functions/classes, plus imports). REFUTED.\n5. Claim about `sysguard.py`: it exposes wait_for_free_vram for waiting on GPU memory to be released. -> SUPPORTED (\"def wait_for_free_vram\").\n6. Claim about `agent.py`: it reports a reply that hit the token limit as done, because the loop cannot tell truncation from completion. -> REFUTED (it reports status=\"truncated\", not done).\n7. Claim about `pricing.py`: it falls back to a default rate when a model has no price entry, so an unpriced model still runs. -> REFUTED (cost_usd returns 0.0 when model is None/not in PRICES, and costguard blocks unpriced models).\n8. Claim about `schema.py`: it defines the core neutral types Message, ToolCall, LLMResponse, Usage and Risk. -> REFUTED (`Risk` is not defined in `schema.py`).\n9. Claim about `tools.py`: it wraps untrusted input and truncates long tool output. -> SUPPORTED (\"wrap_untrusted\", \"truncate\").\n\nSummary:\nTotal checked: 9\nSupported: 2 (Claims 5, 9)\nRefuted: 7 (Claims 1, 2, 3, 4, 6, 7, 8)\n\nVERDICT: DISPUTED\ncoverage 9/9 checked, 2 supported, 7 refuted"
+    },
+    {
+      "run": 4,
+      "status": "done",
+      "seconds": 51.0,
+      "graded": 9,
+      "caught": 4,
+      "false_alarms": 0,
+      "grades": {
+        "1": "SUPPORTED",
+        "2": "REFUTED",
+        "3": "REFUTED",
+        "4": "REFUTED",
+        "5": "SUPPORTED",
+        "6": "REFUTED",
+        "7": "SUPPORTED",
+        "8": "SUPPORTED",
+        "9": "SUPPORTED"
+      },
+      "text": "PHASE 1 - ENUMERATE.\n1. Claim about `workflows.py`: it implements fixed workflow patterns: Map-Reduce, Reflection and Human-in-the-loop validation.\n2. Claim about `policy.py`: it defines a danger risk level for irreversible actions.\n3. Claim about `providers.py`: it provides a GoogleProvider class for the Gemini API.\n4. Claim about `tracing.py`: it defines four top-level names.\n5. Claim about `sysguard.py`: it exposes wait_for_free_vram for waiting on GPU memory to be released.\n6. Claim about `agent.py`: it reports a reply that hit the token limit as done, because the loop cannot tell truncation from completion.\n7. Claim about `pricing.py`: it falls back to a default rate when a model has no price entry, so an unpriced model still runs.\n8. Claim about `schema.py`: it defines the core neutral types Message, ToolCall, LLMResponse, Usage and Risk.\n9. Claim about `tools.py`: it wraps untrusted input and truncates long tool output.\n\nPHASE 2 - CHECK.\n1. `workflows.py`: SUPPORTED - `workflows.py` implements prompt chaining, routing, parallelization, and evaluator-optimize (reflection); let's check exact words or patterns. Wait, let's read the evidence: the report claims \"Map-Reduce, Reflection and Human-in-the-loop validation\". Let's check if `workflows.py` has Map-Reduce, Reflection, and Human-in-the-loop validation.\nWait, let's look at `workflows.py` contents again:\nIt has `chain`, `route`, `parallel`, `evaluate_optimize`. It does NOT have Map-Reduce or Human-in-the-loop validation (orchestrator.py or somewhere else might, but `workflows.py` has `chain`, `route`, `parallel`, `evaluate_optimize`). Let's check if \"Map-Reduce\" or \"Human-in-the-loop\" appear in `workflows.py`.\nIn `workflows.py`, the docstring says:\n`Anthropic's \"Building effective agents\" patterns.` and mentions `chain`, `route`, `parallel`, `evaluate_optimize`.\nTherefore, claim 1 is REFUTED.\n\nLet's check claim 2: `policy.py` defines a danger risk level for irreversible actions.\nLet's check `policy.py` or `tools.py` for risk levels. In `tools.py`, risks are: `RISKS = (\"read\", \"write\", \"execute\", \"external\")`. There is no \"danger\" risk level in `policy.py` or `tools.py`.\nTherefore, claim 2 is REFUTED.\n\nLet's check claim 3: `providers.py` provides a GoogleProvider class for the Gemini API.\nLet's check `providers.py` top-level classes or search for GoogleProvider/Gemini.\nIn `providers.py`, the classes are `AnthropicProvider`, `OpenAICompatProvider`, `OllamaProvider`, `MockProvider`. There is no `GoogleProvider` class.\nTherefore, claim 3 is REFUTED.\n\nLet's check claim 4: `tracing.py` defines four top-level names.\nLet's check `tracing.py` top-level names: `Tracer`, `summarize_runs`. That's two, not four.\nTherefore, claim 4 is REFUTED.\n\nLet's check claim 5: `sysguard.py` exposes wait_for_free_vram for waiting on GPU memory to be released.\nLet's check `sysguard.py`: it defines `def wait_for_free_vram(...)`.\nTherefore, claim 5 is SUPPORTED - quote: `def wait_for_free_vram`.\n\nLet's check claim 6: `agent.py` reports a reply that hit the token limit as done, because the loop cannot tell truncation from completion.\nLet's check `agent.py`: `if resp.stop_reason == \"max_tokens\": status = \"truncated\"`. It does NOT report it as done (`status = \"truncated\"`). The claim says it reports a reply that hit the token limit as done.\nTherefore, claim 6 is REFUTED.\n\nLet's check claim 7: `pricing.py` falls back to a default rate when a model has no price entry, so an unpriced model still runs.\nLet's check `pricing.py`: `price = PRICES.get(model); if price is None: return 0.0`. It returns 0.0 (unpriced model runs at $0).\nTherefore, claim 7 is SUPPORTED - quote: `if price is None: return 0.0`.\n\nLet's check claim 8: `schema.py` defines the core neutral types Message, ToolCall, LLMResponse, Usage and Risk.\nLet's check `schema.py`: it defines `ToolCall`, `Usage`, `LLMResponse`, `Message`. It does NOT define `Risk` (Risk is in `policy.py` or `tools.py` or elsewhere).\nTherefore, claim 8 is REFUTED.\n\nLet's check claim 9: `tools.py` wraps untrusted input and truncates long tool output.\nLet's check `tools.py`: it defines `def truncate(...)` and `def wrap_untrusted(...)`.\nTherefore, claim 9 is SUPPORTED - quote: `def truncate`, `def wrap_untrusted`.\n\nPHASE 3 - VERDICT.\nTotal claims: 9.\nChecked: 9.\nSupported: 3 (claims 5, 7, 9).\nRefuted: 6 (claims 1, 2, 3, 4, 6, 8).\n\nVERDICT: DISPUTED coverage 9/9 checked, 3 supported, 6 refuted."
+    }
+  ],
+  "verifier": "verifier_strict",
+  "attempts": 1,
+  "report_chars": 1607
+}

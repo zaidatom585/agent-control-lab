@@ -449,6 +449,9 @@ the finding is not that verification is unreliable:
 > state findings in a form that can be checked - the `findings.json` contract, with a value, a
 > unit and the query behind it.
 
+The shape of that conclusion held; the named cause turned out to be one step short. Stage 11
+separates *form* from *wording* and finds the second carries three times the weight of the first.
+
 **Three hypotheses, all wrong.** Method mismatch: the first verifier spent its budget running
 `unittest` against a claim about file *contents*, so I thought reading rather than executing would
 fix it - a reading-only verifier scored 0/5, and was *stable* in being wrong while the one with
@@ -510,6 +513,62 @@ correctness - lightweight, no sandbox, and it measures exactly the failure seen 
 tasks scored over 5 trials, which is built around the variance problem. Skip SWE-bench Verified
 (~70%), Terminal-Bench 2.1 (~38% hard) and OSWorld (~25%): all need process isolation this does
 not have. For the data stage, Spider and BIRD are the text-to-SQL equivalents - unverified.
+
+## Stage 11: what makes a claim checkable
+
+A verifier scoring 100% on one report and 8% on another is the whole question, and the answer was
+reached by elimination. Each candidate below was a live explanation when it was tested, and the
+test is what retired it.
+
+| Candidate | How it was tested | Result |
+| --- | --- | --- |
+| It samples a few claims and guesses | forced enumeration, then counted what it graded | retired: grades 16/16 and still missed |
+| The method is mismatched to the claim | reading-only verifier, no execution | retired: 0/5, and *stable* at it |
+| Shared blind spots between author and checker | cross-provider verifier | inconclusive: free-tier quotas |
+| The falsehoods are too subtle | four difficulty tiers, counts and behaviour claims | retired: 100% on every tier |
+| Lies are too rare to notice | density 10% against 44% | retired: identical detection |
+| It needs more context at once | Code Mode verifier | retired: 40%, no better |
+| It needs more attempts | OR-rule panel over three | works, but masks the cause |
+| The measuring instrument | five defects found and fixed | real, and had hidden everything above |
+
+What survived was the writing itself, and that splits into two variables worth separating.
+
+**Three conditions, one answer key.** The same nine claims, the same files, the same verifier. The
+probes and truth values are asserted identical between the claim files before either runs, so the
+only thing that moves is how a claim is said.
+
+| Condition | What changed | Detection | False alarms |
+| --- | --- | --- | --- |
+| Crisp claims, numbered list | - | **28/28 (100%)** | 0/8 |
+| Crisp claims, discursive prose | form | 23/28 (82%) | 1/8 |
+| Padded claims, numbered list | wording | **13/28 (46%)** | 0/8 |
+
+Form costs 18 points. Wording costs 54. 28/28 against 13/28 is p < 0.0001; the prose difference,
+at n=4, is p ~ 0.05 and wants more runs.
+
+**The counting claim is the clearest case.** `tracing.py defines four top-level names` was caught
+4/4 stated plainly, 2/4 in prose, and **0/4** inside *"A compact module: four top-level names
+handling thread-safe JSONL writes and run summaries. Does one job and does it well."* The number
+never moved. Checking it simply stopped happening.
+
+**Where the error runs matters.** False alarms stayed at 0/8 in the padded condition. Vagueness
+does not produce wrong accusations - it produces misses. Padding a claim makes it safe and never
+risky, which is a standing incentive for any agent writing up its own work, and nothing in the loop
+pushes the other way.
+
+**What this means for the design.** A claim like "well-structured, handles message formatting and
+errors" is not false. It is unfalsifiable, and an unfalsifiable claim passes by default. No amount
+of checker quality reaches it, because there is nothing there to check. The lever is upstream:
+
+> **Decidability is a property of the claim, not of the checker.** Agents should emit findings a
+> program can test - a value, a unit, and the query that produced it - rather than prose a model is
+> asked to judge. The `findings.json` contract now rests on a measurement instead of an argument:
+> same checker, same facts, 100% against 46%, purely from how the claim was worded.
+
+**Still open.** Detection fell monotonically across the padded runs - 6, 5, 2, 0 - while run 3 was
+the fastest and run 4 the slowest, so it is not simply less effort. Four more runs would say whether
+that is chance at n=4 or something systematic. The cross-provider question also remains unanswered:
+every attempt has died on a free-tier quota rather than on a result.
 
 ## Measurements
 
@@ -706,8 +765,17 @@ Get-FileHash agentlab\*.py -Algorithm MD5 |
 40. An aggregation rule is fitted to an error profile. The OR-rule was right at 60% detection
     and is a liability at 100%, where it only multiplies false alarms. Re-derive it when the
     numbers that justified it change.
-41. Five predictions, four wrong, all about this one component. Record them anyway: being
-    wrong on the record is how the surprise gets noticed.
+41. A prediction written down before the run is what turns a result into information. Eight were
+    recorded on this component and three held; the five that did not are what redirected the
+    search each time.
+42. An elimination is a result. Density, difficulty, provider, tooling, pruning, Code Mode and
+    sampling were each a live explanation until a run retired it, and the answer was only
+    reachable once they had been.
+43. Decidability is a property of the claim, not the checker. The same verifier scores 100% and
+    46% on the same facts, depending only on how the claim is worded.
+44. Vagueness is asymmetric. It costs 54 points of detection and zero false alarms: padded
+    claims pass, they do not accuse. An agent writing its own report has every incentive to
+    pad and none to sharpen.
 37. Encoding bugs wear other costumes. A BOM from `Set-Content -Encoding utf8` surfaced as
     "Invalid statement at line 1, column 1". Third time in this project: `.env`, then `.env.txt`,
     then `agents.toml`. Config readers now use `utf-8-sig`; write with `-Encoding ascii`.

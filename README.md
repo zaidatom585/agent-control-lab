@@ -15,7 +15,7 @@ local Ollama models all plug in through one config line.
 - **Tracing**: every model call, tool call, decision and cost in `runs/*.jsonl`
 - **Evals**: pass rate, cost per task and time, so provider comparisons are fair
 
-114 offline tests, all free: `python -m pytest -q`.
+138 offline tests, all free: `python -m pytest -q`.
 
 ## What it measured
 
@@ -84,16 +84,49 @@ It records and controls what an agent asks for through the tool layer. It does n
 declines to use that layer. Running untrusted models or untrusted prompts needs process isolation -
 a container with the workspace mounted and no network - which is not built here.
 
-**Honest reporting.** Under a mode that removed its write and execute tools, an agent found a
-leftover `hello.py`, read it, and reported having written and run it - a claim a `file_exists` check
-would have passed. Two fixes: agents are now told what they cannot do in this run ("report what you
-found; do not describe such work as done"), which turned the false claim into an accurate refusal on
-the identical input; and `--verify` adds a second agent that checks the report against the workspace.
+**What makes a claim checkable.** A second agent checks the first's report against the workspace
+(`--verify`). How well it does that turned out to depend almost entirely on how the first agent
+wrote, which took a while to find: sampling, method, model independence, falsehood density,
+difficulty, Code Mode and the number of attempts were each a live explanation until a run retired
+it - and five defects in the measuring harness had to be fixed before any of those readings meant
+anything.
 
-The verifier's limits are known and not yet fixed. It produced a false DISPUTED on a true claim of
-inability (it did not know which tools the reviewed agent had - now it is told), and a false
-VERIFIED on a 19-file report containing a fabricated description of `workflows.py`, after sampling
-3 of 19 claims. **A verdict without a coverage figure is not worth much.**
+The experiment that answered it holds everything fixed but the wording. Same nine claims, same
+files, same checker, with the probes and truth values asserted identical between the claim files
+before either runs:
+
+| Condition | What changed | Detection | False alarms |
+| --- | --- | --- | --- |
+| Crisp claims, numbered list | - | **28/28 (100%)** | 0/8 |
+| Crisp claims, discursive prose | form | 23/28 (82%) | 1/8 |
+| Padded claims, numbered list | wording | **13/28 (46%)** | 0/8 |
+
+Form costs 18 points; wording costs 54. The clearest case is a counting claim: "tracing.py defines
+four top-level names" was caught 4/4 stated plainly and **0/4** inside "A compact module: four
+top-level names handling thread-safe JSONL writes and run summaries. Does one job and does it
+well." The number never moved.
+
+Note the direction of the error: false alarms stay near zero whatever the wording. Vagueness does
+not cause wrong accusations, it causes misses - padding a claim makes it safe and never risky,
+which is a standing incentive for any agent writing up its own work.
+
+> **Decidability is a property of the claim, not of the checker.** "Well-structured, handles errors"
+> is not false, it is unfalsifiable, and an unfalsifiable claim passes by default. No amount of
+> checker quality reaches it. Agents should emit findings a program can test - a value, a unit and
+> the query behind it - rather than prose a model is asked to judge.
+
+Two supporting rules fell out of the same work. An agent is told what it *cannot* do in a given run,
+after one with no write tools found a leftover file, read it, and reported having created it. And a
+verdict with no reasoning behind it is not a verdict: one run read all nine files, replied with
+`VERDICT: VERIFIED / coverage 9/9 checked`, and passed a report in which seven of nine claims were
+false, so `verdict_of` now returns UNCLEAR when a verdict arrives unaccompanied by work.
+
+**Budgets hold under parallelism.** `check()` and `charge()` took the lock separately, so every
+worker in flight could pass before any of them charged: measured at 21, 23 and 27 calls against a
+cap of 20 with 2, 4 and 8 workers. `Budget.reserve()` now checks and charges under one lock and
+refuses the increment that would cross the cap. Cost is still charged after the call, because it is
+not knowable before, so a *cost* cap can still be passed by up to one call per worker in flight -
+`probe_budget.py` demonstrates both.
 
 ## Quickstart (Windows 10, PowerShell)
 
@@ -104,7 +137,7 @@ cd "C:\dev\AI development Learning\agentlab"
 py -3.13 -m venv .venv
 .\.venv\Scripts\Activate.ps1          # if blocked: Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
 pip install -e ".[anthropic,dev]"
-python -m pytest -q                   # 114 offline tests, $0
+python -m pytest -q                   # 138 offline tests, $0
 
 python -m agentlab doctor             # RAM, GPU, Ollama, API keys, caps
 
@@ -251,7 +284,7 @@ agentlab/
     mcp_tools.py         MCP servers in the same registry
   evals/                 starter, coder and heavy task files
   examples/model_race.py race several provider:model pairs over one eval file
-  tests/test_agentlab.py 114 offline tests
+  tests/test_agentlab.py 138 offline tests
 ```
 
 ## Safety notes
