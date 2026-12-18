@@ -366,7 +366,13 @@ def main() -> None:
     def save() -> None:
         Path(args.out).write_text(json.dumps(
             {"claims": claims, "runs": runs, "verifier": args.verifier,
-             "attempts": args.attempts, "report_chars": len(report)}, indent=2), encoding="utf-8")
+             "attempts": args.attempts, "report_chars": len(report),
+             # A result file has to describe its own conditions, or a number in a table
+             # cannot be traced back to the run that produced it.
+             "form": "prose" if args.prose else "numbered",
+             "claims_file": args.claims, "one_per_file": bool(args.prose or args.one_per_file),
+             "only_false": args.only_false, "keep_last": args.keep_last,
+             "mode": args.mode}, indent=2), encoding="utf-8")
 
     for i in range(1, args.runs + 1):
         if i > 1 and args.pause:

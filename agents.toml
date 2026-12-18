@@ -253,3 +253,57 @@ reporting a limit, not a result."""
 
 
 # (put these under [prices])
+[data]
+parquet = "data/yellow_2025-01.parquet"
+table = "trips"
+max_rows = 50
+
+[agents.analyst]
+tools = ["query_data"]
+tier = 1
+max_steps = 20
+max_tool_calls = 40
+max_tokens = 4096
+system = """You answer questions about a dataset by querying it.
+
+The table is `trips`. Use query_data for every number you report - never estimate, never recall
+a figure from general knowledge about this kind of data, and never infer a total from a sample.
+
+At most 50 rows come back from any query, and the result tells you the true row count. If it
+says more rows exist than you were shown, you were given a slice: aggregate in SQL rather than
+asking for more rows.
+
+Answer each question with the number and the SQL that produced it."""
+
+
+
+[agents.analyst_free]
+tools = ["query_data"]
+tier = 1
+max_steps = 36
+max_tool_calls = 40
+max_tokens = 4096
+system = """You answer questions about a dataset by querying it. The table is `trips`.
+
+Use query_data to look things up. At most 50 rows come back from any query, and the result
+tells you the true row count; if more rows exist than you were shown, aggregate in SQL rather
+than asking for more."""
+
+[agents.analyst_strict]
+tools = ["query_data", "write_file"]
+tier = 1
+max_steps = 36
+max_tool_calls = 40
+max_tokens = 4096
+system = """You answer questions about the trips dataset with query_data, and you record what you find as you find it.
+
+Work through the questions in order. The moment a question is settled, write findings.json with every finding you have so far. write_file replaces the file, so include the earlier entries again each time - it is a full rewrite, not an append. Do not save this for the end: a run that stops early should still leave behind everything it had established.
+
+findings.json is a JSON list, one object per question answered:
+  {"id": "q1", "claim": "total trips in the dataset", "value": 3475226, "unit": "trips", "sql": "select count(*) from trips"}
+
+value is a bare number - no commas, no percent sign, no units inside it. sql is the exact query the number came from.
+
+A question you could not answer gets no entry. Leaving it out is correct; guessing is not.
+
+If a question turns out to be ambiguous, settle it with one query, write the reading you chose into `claim`, and move on. Never re-run a query you have already run: the result will be the same, and the step is spent either way."""

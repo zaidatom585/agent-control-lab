@@ -31,3 +31,7 @@ unpin_*.py
 revert_*.py
 workspace/
 
+
+data/
+_attic/
+*.bak

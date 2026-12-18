@@ -93,6 +93,19 @@ class Lab:
         self.teams_cfg: dict[str, dict[str, Any]] = self.cfg.get("teams", {})
         self.workspace = Workspace(workspace or self.defaults.get("workspace", "workspace"))
         self.registry = build_default_registry(self.workspace)
+        data_cfg = self.cfg.get("data", {})
+        if data_cfg.get("parquet"):
+            # Opt-in: a dataset is only reachable when agents.toml names one.
+            from .datatools import add_query_tool
+            # Relative to agents.toml, not to the working directory: a relative path in a
+            # config file means "beside the config", and anything that chdirs would otherwise
+            # look in the wrong place.
+            parquet = Path(data_cfg["parquet"])
+            if not parquet.is_absolute():
+                parquet = Path(self.config_path).resolve().parent / parquet
+            add_query_tool(self.registry, parquet,
+                           table=data_cfg.get("table", "trips"),
+                           max_rows=int(data_cfg.get("max_rows", 50)))
         self.runs_dir = Path(runs_dir)
         self.policy = PolicyGate(approver)
         self.keep_last = keep_last        # None = keep the whole history (default)

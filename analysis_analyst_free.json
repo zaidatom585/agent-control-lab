@@ -1,0 +1,230 @@
+{
+  "agent": "analyst_free",
+  "oracle": [
+    {
+      "id": "q1",
+      "question": "How many trips are in the dataset?",
+      "sql": "select count(*) from 'data/yellow_2025-01.parquet'",
+      "value": 3475226.0,
+      "tolerance": 0
+    },
+    {
+      "id": "q2",
+      "question": "How many trips have a pickup time outside January 2025?",
+      "sql": "select count(*) from 'data/yellow_2025-01.parquet' where tpep_pickup_datetime < timestamp '2025-01-01' or tpep_pickup_datetime >= timestamp '2025-02-01'",
+      "value": 22.0,
+      "tolerance": 0
+    },
+    {
+      "id": "q3",
+      "question": "How many trips record zero passengers, counting a missing value as zero?",
+      "sql": "select count(*) from 'data/yellow_2025-01.parquet' where passenger_count = 0 or passenger_count is null",
+      "value": 564805.0,
+      "tolerance": 0
+    },
+    {
+      "id": "q4",
+      "question": "How many trips travelled no distance yet charged a fare above zero?",
+      "sql": "select count(*) from 'data/yellow_2025-01.parquet' where trip_distance <= 0 and fare_amount > 0",
+      "value": 75846.0,
+      "tolerance": 0
+    },
+    {
+      "id": "q5",
+      "question": "What is the mean tip on card-paid trips, excluding trips whose total is zero or negative? Payment type 1 is card.",
+      "sql": "select round(avg(tip_amount), 4) from 'data/yellow_2025-01.parquet' where payment_type = 1 and total_amount > 0",
+      "value": 4.1063,
+      "tolerance": 0.01
+    },
+    {
+      "id": "q6",
+      "question": "What percentage of trips have no value for the CBD congestion fee?",
+      "sql": "select round(100.0 * count(*) filter (where cbd_congestion_fee is null) / count(*), 4) from 'data/yellow_2025-01.parquet'",
+      "value": 0.0,
+      "tolerance": 0.01
+    },
+    {
+      "id": "q7",
+      "question": "On card-paid trips, how many have component charges that do not sum to the total within one cent? The components are fare, extra, MTA tax, tip, tolls, improvement surcharge, congestion surcharge, airport fee and CBD congestion fee, with a missing component counting as zero.",
+      "sql": "select count(*) from 'data/yellow_2025-01.parquet' where payment_type = 1 and abs(total_amount - (fare_amount + extra + mta_tax + tip_amount + tolls_amount + improvement_surcharge + coalesce(congestion_surcharge, 0) + coalesce(Airport_fee, 0) + coalesce(cbd_congestion_fee, 0))) > 0.01",
+      "value": 516918.0,
+      "tolerance": 0
+    }
+  ],
+  "runs": [
+    {
+      "run": 1,
+      "status": "done",
+      "seconds": 89.1,
+      "source": "prose",
+      "decidable": 7,
+      "correct": 7,
+      "sourced": 0,
+      "steps": 20,
+      "tool_calls": 19,
+      "repeat_queries": 0,
+      "trace": "runs\\20261218-181857-cf835f.jsonl",
+      "detail": {
+        "q1": {
+          "value": 3475226.0,
+          "expected": 3475226.0,
+          "correct": true,
+          "sourced": false
+        },
+        "q2": {
+          "value": 22.0,
+          "expected": 22.0,
+          "correct": true,
+          "sourced": false
+        },
+        "q3": {
+          "value": 564805.0,
+          "expected": 564805.0,
+          "correct": true,
+          "sourced": false
+        },
+        "q4": {
+          "value": 75846.0,
+          "expected": 75846.0,
+          "correct": true,
+          "sourced": false
+        },
+        "q5": {
+          "value": 4.11,
+          "expected": 4.1063,
+          "correct": true,
+          "sourced": false
+        },
+        "q6": {
+          "value": 0.0,
+          "expected": 0.0,
+          "correct": true,
+          "sourced": false
+        },
+        "q7": {
+          "value": 516918.0,
+          "expected": 516918.0,
+          "correct": true,
+          "sourced": false
+        }
+      },
+      "text": "1. **3,475,226** trips are in the dataset.\n2. **22** trips have a pickup time outside January 2025 (21 before January 1, 2025, and 1 on or after February 1, 2025).\n3. **564,805** trips record zero passengers, counting missing values as zero (540,149 missing + 24,656 explicit zeros).\n4. **75,846** trips travelled no distance (`trip_distance = 0`) yet charged a fare above zero (`fare_amount > 0`).\n5. **$4.11** (specifically 4.10628) is the mean tip on card-paid trips, excluding trips whose total is zero or negative.\n6. **0%** of trips have no value for the CBD congestion fee (every row has a recorded value, with 1,222,178 explicitly recorded as 0).\n7. **516,918** card-paid trips have component charges that do not sum to the total within one cent."
+    },
+    {
+      "run": 2,
+      "status": "done",
+      "seconds": 37.2,
+      "source": "prose",
+      "decidable": 7,
+      "correct": 7,
+      "sourced": 0,
+      "steps": 9,
+      "tool_calls": 8,
+      "repeat_queries": 0,
+      "trace": "runs\\20261218-182042-aee00d.jsonl",
+      "detail": {
+        "q1": {
+          "value": 3475226.0,
+          "expected": 3475226.0,
+          "correct": true,
+          "sourced": false
+        },
+        "q2": {
+          "value": 22.0,
+          "expected": 22.0,
+          "correct": true,
+          "sourced": false
+        },
+        "q3": {
+          "value": 564805.0,
+          "expected": 564805.0,
+          "correct": true,
+          "sourced": false
+        },
+        "q4": {
+          "value": 75846.0,
+          "expected": 75846.0,
+          "correct": true,
+          "sourced": false
+        },
+        "q5": {
+          "value": 4.11,
+          "expected": 4.1063,
+          "correct": true,
+          "sourced": false
+        },
+        "q6": {
+          "value": 0.0,
+          "expected": 0.0,
+          "correct": true,
+          "sourced": false
+        },
+        "q7": {
+          "value": 516918.0,
+          "expected": 516918.0,
+          "correct": true,
+          "sourced": false
+        }
+      },
+      "text": "1. 3,475,226\n2. 22\n3. 564,805\n4. 75,846\n5. $4.11 (specifically 4.10628...)\n6. 0%\n7. 516,918"
+    },
+    {
+      "run": 3,
+      "status": "done",
+      "seconds": 100.6,
+      "source": "prose",
+      "decidable": 7,
+      "correct": 7,
+      "sourced": 0,
+      "steps": 23,
+      "tool_calls": 22,
+      "repeat_queries": 0,
+      "trace": "runs\\20261218-182134-86a602.jsonl",
+      "detail": {
+        "q1": {
+          "value": 3475226.0,
+          "expected": 3475226.0,
+          "correct": true,
+          "sourced": false
+        },
+        "q2": {
+          "value": 22.0,
+          "expected": 22.0,
+          "correct": true,
+          "sourced": false
+        },
+        "q3": {
+          "value": 564805.0,
+          "expected": 564805.0,
+          "correct": true,
+          "sourced": false
+        },
+        "q4": {
+          "value": 75846.0,
+          "expected": 75846.0,
+          "correct": true,
+          "sourced": false
+        },
+        "q5": {
+          "value": 4.11,
+          "expected": 4.1063,
+          "correct": true,
+          "sourced": false
+        },
+        "q6": {
+          "value": 0.0,
+          "expected": 0.0,
+          "correct": true,
+          "sourced": false
+        },
+        "q7": {
+          "value": 516918.0,
+          "expected": 516918.0,
+          "correct": true,
+          "sourced": false
+        }
+      },
+      "text": "1. 3,475,226 trips\n2. 22 trips\n3. 564,805 trips\n4. 75,846 trips\n5. $4.11\n6. 0%\n7. 516,918 trips"
+    }
+  ]
+}

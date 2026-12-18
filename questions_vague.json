@@ -1,0 +1,30 @@
+[
+  {
+    "id": "q1",
+    "question": "How many trips are in the dataset?"
+  },
+  {
+    "id": "q2",
+    "question": "How many trips have a pickup time outside January 2025?"
+  },
+  {
+    "id": "q3",
+    "question": "How many trips record zero passengers, counting a missing value as zero?"
+  },
+  {
+    "id": "q4",
+    "question": "How many trips travelled no distance yet charged a fare above zero?"
+  },
+  {
+    "id": "q5",
+    "question": "What is the mean tip on card-paid trips, excluding trips whose total is zero or negative? Payment type 1 is card."
+  },
+  {
+    "id": "q6",
+    "question": "What percentage of trips have no value for the CBD congestion fee?"
+  },
+  {
+    "id": "q7",
+    "question": "On card-paid trips, how many have component charges that do not sum to the total within one cent? The components are fare, extra, MTA tax, tip, tolls, improvement surcharge, congestion surcharge, airport fee and CBD congestion fee, with a missing component counting as zero."
+  }
+]
